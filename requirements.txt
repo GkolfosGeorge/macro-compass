@@ -1,19 +1,24 @@
 # ─────────────────────────────────────────────
 #  Macro Analyzer — Requirements
-#  Python >= 3.10
+#  Python 3.14 (tested on 3.14.2)
+#  Versions below are the ones verified to install and import on 3.14.
 # ─────────────────────────────────────────────
 
 # Data
-yfinance>=0.2.40
-pandas>=2.0.0
-numpy>=1.26.0
+yfinance==1.7.0
+pandas==3.0.5
+numpy==2.5.3
+pyarrow==25.0.1      # parquet cache
 
 # Visualization
-matplotlib>=3.8.0
-plotly>=5.20.0
+matplotlib==3.11.2
+plotly==6.8.0
 
 # Statistics
-scipy>=1.12.0
+scipy==1.18.1
 
-# FRED API (optional — for ISM PMI, TED Spread, SOFR signals)
-# fredapi>=0.5.0
+# FRED API (optional at runtime: without FRED_API_KEY the analyzer skips FRED series)
+fredapi==0.5.2
+
+# Tests
+pytest==9.1.1
