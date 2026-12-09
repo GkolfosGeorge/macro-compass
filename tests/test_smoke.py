@@ -86,22 +86,24 @@ def test_load_without_fred_key(offline, tmp_path):
 def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
     """
     Exercises the FRED branch of _compute_indicators (the code that used
-    fillna(method="bfill") and crashed on pandas 3). The monthly ISM series
-    starts well after the daily index does: the days before its first
-    observation must stay NaN, not be back-filled with a future value.
+    fillna(method="bfill") and crashed on pandas 3). SOFR starts well after
+    the daily index does: the days before its first observation must stay NaN,
+    not be back-filled with a future value.
 
-    NOTE: this test targets the current FRED series list. It must be updated
-    when NAPM/TEDRATE are removed (Phase 1.1).
+    Also checks Phase 1.1: the dead series NAPM and TEDRATE are never requested
+    and no ism/ted columns exist.
     """
-    first_ism = pd.Timestamp("2012-03-01")
+    first_sofr = pd.Timestamp("2012-03-01")
+    requested = []
 
     def fake_fetch(self, series_id, name, start, force=False):
+        requested.append(series_id)
         rng = np.random.default_rng(zlib.crc32(series_id.encode()))
-        if series_id == "NAPM":  # monthly, starts late
-            idx = pd.date_range(first_ism, periods=100, freq="MS")
-            return pd.Series(50 + rng.normal(0, 3, len(idx)), index=idx, name=name)
+        if series_id == "SOFR":  # starts late
+            idx = pd.bdate_range(first_sofr, periods=1000)
+            return pd.Series(1.0 + rng.normal(0, 0.05, len(idx)), index=idx, name=name)
         idx = pd.bdate_range(START, periods=N_DAYS)
-        base = {"TEDRATE": 0.4, "SOFR": 1.0, "DTB3": 1.2}[series_id]
+        base = {"DTB3": 1.2}[series_id]
         return pd.Series(base + rng.normal(0, 0.05, N_DAYS), index=idx, name=name)
 
     monkeypatch.setattr(MacroAnalyzer, "_fetch_fred", fake_fetch)
@@ -110,7 +112,12 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
     a.load(start=START)
     ind, hist, snap = _check_outputs(a)
 
-    assert "ism" in ind.columns
-    before = ind["ism"][: first_ism - pd.Timedelta(days=1)]
-    assert len(before) > 0 and before.isna().all(), "ISM was back-filled from the future"
-    assert ind["ism"][first_ism:].notna().all()
+    assert "NAPM" not in requested and "TEDRATE" not in requested
+    for col in ("ism", "ted_spread", "ted_signal", "fra_ois_spread"):
+        assert col not in ind.columns
+    assert snap.ism is None and snap.ted_spread is None
+
+    assert "sofr_tbill_spread" in ind.columns
+    before = ind["sofr_tbill_spread"][: first_sofr - pd.Timedelta(days=1)]
+    assert before.isna().all(), "SOFR spread was back-filled from the future"
+    assert ind["sofr_tbill_spread"][first_sofr:].notna().any()

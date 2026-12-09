@@ -104,8 +104,6 @@ except ImportError:
 
 from macro_analyzer import (
     MacroAnalyzer, MacroSnapshot,
-    TED_NORMAL, TED_ELEVATED, TED_CRISIS,
-    ISM_EXPANSION, ISM_STRONG, ISM_WEAK,
 )
 
 
@@ -2556,17 +2554,16 @@ def fred_signals_print(ma: MacroAnalyzer) -> plt.Figure:
         return None
 
     has_ism = "ism" in inds.columns
-    has_ted = "ted_spread" in inds.columns
-    has_fra = "fra_ois_spread" in inds.columns
+    has_fra = "sofr_tbill_spread" in inds.columns  # ISM/TED series no longer exist
 
-    if not has_ism and not has_ted and not has_fra:
+    if not has_ism and not has_fra:
         print("  No FRED data found -- run with fred_api_key")
         return None
 
     weekly_h = history.resample("W").last()
     weekly_i = inds.resample("W").last()
 
-    n_panels = sum([has_ism, has_ted or has_fra])
+    n_panels = sum([has_ism, has_fra])
     if n_panels == 0:
         return None
 
@@ -2653,74 +2650,37 @@ def fred_signals_print(ma: MacroAnalyzer) -> plt.Figure:
         panel += 1
 
     # ================================================================
-    # PANEL 2 -- TED Spread / FRA-OIS
+    # PANEL 2 -- SOFR - 3M T-Bill spread (informational, no signal bands)
     # ================================================================
-    if has_ted or has_fra:
+    if has_fra:
         ax = axes[panel]
         ax.set_facecolor(PC["bg"])
 
-        if has_ted:
-            spread      = weekly_i["ted_spread"].dropna()
-            spread_name = "TED Spread"
-            note        = "3M LIBOR - 3M T-Bill  |  historical until 2023"
-        else:
-            spread      = weekly_i["fra_ois_spread"].dropna()
-            spread_name = "FRA-OIS Spread (SOFR - 3M T-Bill)"
-            note        = "Post-LIBOR proxy  |  2018-present"
+        spread      = weekly_i["sofr_tbill_spread"].dropna()
+        spread_name = "SOFR - 3M T-Bill spread"
+        note        = "plain rate difference, not a stress signal  |  2018-present"
 
         _add_phase_bands(ax, weekly_h)
 
-        # Zone fills
         ax.fill_between(spread.index, spread.values, 0,
-                        where=(spread.values < TED_NORMAL),
-                        alpha=0.20, color=PC["green"],
-                        label=f"Normal (<{TED_NORMAL:.0%})")
-        ax.fill_between(spread.index, spread.values, 0,
-                        where=((spread.values >= TED_NORMAL) &
-                               (spread.values < TED_ELEVATED)),
-                        alpha=0.20, color=PC["yellow"],
-                        label="Watch")
-        ax.fill_between(spread.index, spread.values, 0,
-                        where=(spread.values >= TED_ELEVATED),
-                        alpha=0.30, color=PC["red"],
-                        label="Elevated/Crisis")
-
+                        alpha=0.20, color=PC["label"])
         ax.plot(spread.index, spread.values, color=PC["label"],
                 linewidth=1.6, zorder=3)
-
-        # Threshold lines
-        for lv, color, lbl in [
-            (TED_NORMAL,   PC["yellow"], f"Watch ({TED_NORMAL:.2f}%)"),
-            (TED_ELEVATED, PC["late_exp"], f"Elevated ({TED_ELEVATED:.2f}%)"),
-            (TED_CRISIS,   PC["red"],    f"Crisis ({TED_CRISIS:.2f}%)"),
-        ]:
-            ax.axhline(lv, color=color, linewidth=1.0,
-                       linestyle="--", alpha=0.75)
-            ax.text(spread.index[-1], lv + 0.02, lbl,
-                    fontsize=6.5, color=color, ha="right", va="bottom")
+        ax.axhline(0, color=PC["muted"], linewidth=0.8, linestyle="--", alpha=0.75)
 
         _add_crisis_markers(ax, str(history.index[0].date()))
 
-        # Now annotation
         last_sp   = spread.iloc[-1]
         last_date = spread.index[-1]
-        sp_color  = (PC["green"]   if last_sp < TED_NORMAL else
-                     PC["yellow"]  if last_sp < TED_ELEVATED else
-                     PC["red"])
-        sp_sig    = ("NORMAL"   if last_sp < TED_NORMAL else
-                     "WATCH"    if last_sp < TED_ELEVATED else
-                     "ELEVATED" if last_sp < TED_CRISIS else "CRISIS")
         ax.annotate(
-            f"Now: {last_sp:.2f}%  ({sp_sig})",
+            f"Now: {last_sp:+.2f} pp",
             xy=(last_date, last_sp),
             xytext=(-90, 20), textcoords="offset points",
-            fontsize=9, color=sp_color, fontweight="bold",
-            arrowprops=dict(arrowstyle="->", color=sp_color, lw=1.1)
+            fontsize=9, color=PC["label"], fontweight="bold",
+            arrowprops=dict(arrowstyle="->", color=PC["label"], lw=1.1)
         )
 
-        ax.set_ylabel("Spread %", fontsize=9, color=PC["label"])
-        ax.legend(fontsize=7.5, loc="upper right",
-                  frameon=True, edgecolor=PC["border"])
+        ax.set_ylabel("Spread (pp)", fontsize=9, color=PC["label"])
         ax.grid(True, alpha=0.4)
         ax.set_title(
             f"{spread_name} (FRED)  --  {note}",
@@ -2740,15 +2700,15 @@ def fred_signals_print(ma: MacroAnalyzer) -> plt.Figure:
         snap = ma.get_snapshot()
         if snap.ism:
             ism_str = f"ISM: {snap.ism:.1f} ({(snap.ism_signal or '').replace('_',' ')})"
-        ted_val = snap.ted_spread or snap.fra_ois_spread
-        if ted_val:
-            ted_str = f"TED/FRA-OIS: {ted_val:.2f}% ({snap.ted_signal or ''})"
+        ted_val = snap.sofr_tbill_spread
+        if ted_val is not None:
+            ted_str = f"SOFR-TBill: {ted_val:.2f}pp"
     except Exception:
         pass
 
     subtitle = "  |  ".join(filter(None, [ism_str, ted_str]))
     _fig_title(fig,
-               "FRED Signals -- ISM Manufacturing + Bank Systemic Risk",
+               "FRED Signals -- SOFR - 3M T-Bill spread",
                subtitle or "Requires fred_api_key")
     plt.tight_layout()
     return fig

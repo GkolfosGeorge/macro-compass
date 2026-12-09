@@ -202,19 +202,13 @@ def print_macro_snapshot(snap: MacroSnapshot) -> None:
         print(f"  {ism_emoji} PMI: {snap.ism:.1f}  |  Signal: {sig}")
         print(f"  Threshold: >55 Strong | >50 Expanding | <50 Contracting | <45 Weak")
 
-    # ── TED Spread / FRA-OIS ──────────────────────────────────
-    ted_val = snap.ted_spread or snap.fra_ois_spread
-    if ted_val is not None:
-        ted_emoji = ("🟢" if ted_val < 0.5  else
-                     "🟡" if ted_val < 1.0  else
-                     "🟠" if ted_val < 2.0  else "🔴")
-        label = "TED Spread" if snap.ted_spread else "FRA-OIS Spread"
-        sig   = (snap.ted_signal or "").upper()
+    # ── SOFR - 3M T-bill spread (informational, no signal) ────
+    sp_val = getattr(snap, "sofr_tbill_spread", None)
+    if sp_val is not None:
         print(f"\n  {'─'*60}")
-        print(f"  BANK SYSTEMIC RISK ({label})")
+        print(f"  SOFR - 3M T-BILL SPREAD (FRED, informational)")
         print(f"  {'─'*60}")
-        print(f"  {ted_emoji} {label}: {ted_val:.2f}%  |  Signal: {sig}")
-        print(f"  Threshold: <0.50% Normal | <1.0% Watch | <2.0% Elevated | >2.0% Crisis")
+        print(f"  {sp_val:+.2f} pp  |  plain rate difference, not a stress signal")
 
     # ── Real Yields (DFII10 / TIP proxy) ─────────────────────
     ry_val = getattr(snap, "real_yield_10y", None)
@@ -449,7 +443,6 @@ def print_asset_percentiles(ma: "MacroAnalyzer") -> None:
     market_rows = [
         ("VIX",                last.get("vix_pct"),          last.get("vix"),                True),
         ("DXY",                last.get("dxy_pct"),          last.get("dxy"),                False),
-        ("TED Spread",         last.get("ted_spread_pct"),   last.get("ted_spread"),         True),
         ("SPY",                None,                         last.get("spy"),                False),
     ]
     # SPY price + percentile from ma._prices
@@ -458,7 +451,7 @@ def print_asset_percentiles(ma: "MacroAnalyzer") -> None:
         p = ma._prices
         spy_price = p["spy"].iloc[-1] if "spy" in p else None
         spy_pct = _rolling_percentile(p["spy"], PERCENTILE_WINDOW).iloc[-1] if "spy" in p else None
-        market_rows[3] = ("SPY", spy_pct, spy_price, False)
+        market_rows[2] = ("SPY", spy_pct, spy_price, False)
     except Exception:
         pass
 

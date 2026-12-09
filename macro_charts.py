@@ -107,8 +107,6 @@ except ImportError:
 
 from macro_analyzer import (
     MacroAnalyzer, MacroSnapshot,
-    TED_NORMAL, TED_ELEVATED, TED_CRISIS,
-    ISM_EXPANSION, ISM_STRONG, ISM_WEAK,
 )
 
 
@@ -2076,22 +2074,21 @@ def fred_signals(ma: MacroAnalyzer) -> Optional[go.Figure]:
         return None
 
     has_ism = "ism" in inds.columns
-    has_ted = "ted_spread" in inds.columns
-    has_fra = "fra_ois_spread" in inds.columns
+    has_fra = "sofr_tbill_spread" in inds.columns  # ISM/TED series no longer exist
 
-    if not has_ism and not has_ted and not has_fra:
+    if not has_ism and not has_fra:
         print("  No FRED data -- run with fred_api_key")
         return None
 
     weekly_i = inds.resample("W").last()
     weekly_h = history.resample("W").last()
 
-    n_rows   = sum([has_ism, has_ted or has_fra])
+    n_rows   = sum([has_ism, has_fra])
     subtitles = []
     if has_ism:
         subtitles.append("ISM Manufacturing PMI (FRED)")
-    if has_ted or has_fra:
-        subtitles.append("TED Spread / FRA-OIS (FRED)")
+    if has_fra:
+        subtitles.append("SOFR - 3M T-Bill spread (FRED)")
 
     fig = make_subplots(
         rows=n_rows, cols=1,
@@ -2166,27 +2163,12 @@ def fred_signals(ma: MacroAnalyzer) -> Optional[go.Figure]:
         fig.update_yaxes(title_text="ISM PMI", row=row, col=1)
         row += 1
 
-    # ---- TED/FRA-OIS Panel ----
-    if has_ted or has_fra:
-        if has_ted:
-            spread      = weekly_i["ted_spread"].dropna()
-            spread_name = "TED Spread"
-        else:
-            spread      = weekly_i["fra_ois_spread"].dropna()
-            spread_name = "FRA-OIS"
+    # ---- SOFR - 3M T-Bill Panel (informational, no signal bands) ----
+    if has_fra:
+        spread      = weekly_i["sofr_tbill_spread"].dropna()
+        spread_name = "SOFR - 3M T-Bill"
 
         _add_phase_bands_plotly(row)
-
-        spread_colors = []
-        for v in spread.values:
-            if v >= TED_CRISIS:
-                spread_colors.append("#C0392B")
-            elif v >= TED_ELEVATED:
-                spread_colors.append("#E67E22")
-            elif v >= TED_NORMAL:
-                spread_colors.append("#F39C12")
-            else:
-                spread_colors.append("#27AE60")
 
         fig.add_trace(go.Scatter(
             x=spread.index, y=spread.values,
@@ -2197,34 +2179,21 @@ def fred_signals(ma: MacroAnalyzer) -> Optional[go.Figure]:
             hovertemplate=f"%{{x|%d/%m/%Y}}<br>{spread_name}: %{{y:.3f}}%<extra></extra>",
         ), row=row, col=1)
 
-        for lv, color, lbl in [
-            (TED_NORMAL,   "#F39C12", f"Watch ({TED_NORMAL:.2f}%)"),
-            (TED_ELEVATED, "#E67E22", f"Elevated ({TED_ELEVATED:.2f}%)"),
-            (TED_CRISIS,   "#C0392B", f"Crisis ({TED_CRISIS:.2f}%)"),
-        ]:
-            fig.add_hline(
-                y=lv, line=dict(color=color, width=1.0, dash="dash"),
-                annotation_text=lbl,
-                annotation_position="right",
-                annotation_font=dict(size=9, color=color),
-                row=row, col=1
-            )
-
-        fig.update_yaxes(title_text="Spread %", row=row, col=1)
+        fig.update_yaxes(title_text="Spread (pp)", row=row, col=1)
 
     # Current signals
     try:
         snap    = ma.get_snapshot()
         ism_str = f"ISM: {snap.ism:.1f}" if snap.ism else ""
-        ted_val = snap.ted_spread or snap.fra_ois_spread
-        ted_str = f"TED: {ted_val:.2f}%" if ted_val else ""
+        ted_val = snap.sofr_tbill_spread
+        ted_str = f"SOFR-TBill: {ted_val:.2f}pp" if ted_val is not None else ""
         subtitle = "  |  ".join(filter(None, [ism_str, ted_str]))
     except Exception:
         subtitle = "FRED data"
 
     fig.update_layout(
         title=dict(
-            text=f"FRED Signals -- ISM Manufacturing + Bank Systemic Risk<br>"
+            text=f"FRED Signals -- SOFR - 3M T-Bill spread<br>"
                  f"<sup>{subtitle}</sup>",
             font=dict(size=14), x=0.02,
         ),

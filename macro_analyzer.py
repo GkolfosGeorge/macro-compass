@@ -152,22 +152,12 @@ DEFAULT_START = "2000-01-01"
 
 # ── FRED Series ──────────────────────────────────────────────
 FRED_SERIES = {
-    "ism_manufacturing": "MANEMP",    # ISM Manufacturing -- fallback
-    "ism_pmi":           "NAPM",      # ISM PMI (legacy, pre-2001)
-    "ted_spread":        "TEDRATE",   # TED Spread (historical, until 2023)
-    "sofr":              "SOFR",      # SOFR (LIBOR successor from 2022)
+    # NAPM (ISM PMI) was removed from FRED in 2016 and TEDRATE stopped updating in
+    # January 2022, so neither is downloaded any more (Phase 1.1). The ism* / ted_*
+    # fields of MacroSnapshot are kept for API compatibility and are always None.
+    "sofr":              "SOFR",      # SOFR (LIBOR successor from 2018)
     "tbill_3m":          "DTB3",      # 3M T-Bill yield daily
 }
-
-# ISM thresholds
-ISM_EXPANSION = 50.0   # > 50 = expanding
-ISM_STRONG    = 55.0   # > 55 = strongly expanding
-ISM_WEAK      = 45.0   # < 45 = strongly contracting
-
-# TED Spread thresholds (basis points)
-TED_NORMAL    = 0.50   # < 50bps = normal
-TED_ELEVATED  = 1.00   # > 100bps = elevated stress
-TED_CRISIS    = 2.00   # > 200bps = crisis
 
 # ── Earnings Yield Gap ───────────────────────────────────────
 # EYG = Earnings Yield (1/PE) - 10Y Yield
@@ -255,11 +245,11 @@ class MacroSnapshot:
     ism_zscore:     Optional[float] = None
     ism_signal:     Optional[str]   = None  # "strong_expansion"|"expansion"|"contraction"|"strong_contraction"
 
-    # TED Spread / FRA-OIS
-    ted_spread:     Optional[float] = None  # TED spread level (%)
+    # TED Spread (series discontinued, always None) / SOFR - T-bill spread
+    ted_spread:     Optional[float] = None  # TED spread level (%) -- always None since 1.1
     ted_zscore:     Optional[float] = None
     ted_signal:     Optional[str]   = None  # "normal"|"watch"|"elevated"|"crisis"
-    fra_ois_spread: Optional[float] = None  # FRA-OIS proxy (post-LIBOR)
+    sofr_tbill_spread: Optional[float] = None  # SOFR - 3M T-bill, pp (informational)
 
     # VIX Mean Reversion
     vix_lt_mean:    Optional[float] = None  # 5Y rolling mean
@@ -452,8 +442,6 @@ class MacroAnalyzer:
         if self.fred_api_key:
             print(f"\n📊 FRED data download...")
             fred_downloads = [
-                ("NAPM",        "ism_pmi",   "ISM Manufacturing PMI"),
-                ("TEDRATE", "ted_spread",    "TED Spread"),
                 ("SOFR",    "sofr",          "SOFR Rate"),
                 ("DTB3",    "tbill_3m_fred", "3M T-Bill (FRED)"),
             ]
@@ -467,7 +455,7 @@ class MacroAnalyzer:
                 time.sleep(0.5)  # rate limit protection
         else:
             print("\n💡 FRED: skipped (no API key provided)")
-            print("   For ISM + TED signals: MacroAnalyzer(fred_api_key='your_key')")
+            print("   For the SOFR - T-bill spread: MacroAnalyzer(fred_api_key='your_key')")
 
         print("\n🔧 Computing indicators...")
         self._indicators = self._compute_indicators()
@@ -820,59 +808,18 @@ class MacroAnalyzer:
         # ── Forward fill and sort ─────────────────────────────
 
 
-        # ── 10. ISM Manufacturing (FRED) ─────────────────────────
+        # ── 10-11. SOFR - 3M T-Bill spread (FRED, informational) ──
+        # Plain rate difference, NOT a FRA-OIS or TED spread: it has no signal
+        # label because the TED thresholds do not apply to it.
+        # No bfill: it would fill the start of history with future values.
 
-        if "ism_pmi" in p:
-            # Monthly data -> reindex to df.index
-            # No bfill: it would fill the start of history with future values.
-            ism_raw = p["ism_pmi"].reindex(df.index, method="ffill")
-            df["ism"]          = ism_raw
-            df["ism_zscore"]   = _rolling_zscore(ism_raw, self.zscore_window)
-            df["ism_pct"]      = _rolling_percentile(ism_raw, self.percentile_window)
-            df["ism_roc_3m"]   = ism_raw.pct_change(63)  # 3-month momentum
-
-            # Signal classification
-            # > 55: strongly expanding | 50-55: expanding
-            # 45-50: contracting | < 45: strongly contracting
-            df["ism_signal"] = np.where(
-                ism_raw > ISM_STRONG,   "strong_expansion",
-                np.where(ism_raw > ISM_EXPANSION, "expansion",
-                np.where(ism_raw > ISM_WEAK,      "contraction",
-                                                   "strong_contraction"))
-            )
-
-        # ── 11. TED Spread / SOFR Spread (FRED) ──────────────────
-
-        if "ted_spread" in p:
-            # Reindex to df.index (avoids length mismatch)
-            # No bfill: it would fill the start of history with future values.
-            ted = p["ted_spread"].reindex(df.index, method="ffill")
-            df["ted_spread"]        = ted
-            df["ted_spread_zscore"] = _rolling_zscore(ted, self.zscore_window)
-            df["ted_spread_pct"]    = _rolling_percentile(ted, self.percentile_window)
-
-            # Signal: bank systemic risk
-            df["ted_signal"] = np.where(
-                ted > TED_CRISIS,   "crisis",
-                np.where(ted > TED_ELEVATED, "elevated",
-                np.where(ted > TED_NORMAL,   "watch", "normal"))
-            )
-
-        elif "sofr" in p and "tbill_3m_fred" in p:
-            # FRA-OIS proxy: SOFR - 3M T-Bill (post-LIBOR era)
-            sofr, tbill = p["sofr"].align(p["tbill_3m_fred"], join="inner")
-            sofr_d  = sofr.reindex(df.index, method="ffill")
-            tbill_d = tbill.reindex(df.index, method="ffill")
-            fra_ois = (sofr_d - tbill_d).dropna()
-            df["fra_ois_spread"]        = fra_ois
-            df["fra_ois_zscore"]        = _rolling_zscore(fra_ois, self.zscore_window)
-            df["fra_ois_pct"]           = _rolling_percentile(fra_ois, self.percentile_window)
-
-            df["ted_signal"] = np.where(
-                fra_ois > TED_CRISIS,   "crisis",
-                np.where(fra_ois > TED_ELEVATED, "elevated",
-                np.where(fra_ois > TED_NORMAL,   "watch", "normal"))
-            )
+        if "sofr" in p and "tbill_3m_fred" in p:
+            sofr_d  = p["sofr"].reindex(df.index, method="ffill")
+            tbill_d = p["tbill_3m_fred"].reindex(df.index, method="ffill")
+            spread  = (sofr_d - tbill_d).dropna()
+            df["sofr_tbill_spread"]        = spread
+            df["sofr_tbill_spread_zscore"] = _rolling_zscore(spread, self.zscore_window)
+            df["sofr_tbill_spread_pct"]    = _rolling_percentile(spread, self.percentile_window)
 
         # -- 12. Cu/Gold vs 10Y Yield Divergence --
         # Measures divergence between growth expectations (Cu/Gold)
@@ -1339,11 +1286,11 @@ class MacroAnalyzer:
             ism           = row.get("ism"),
             ism_zscore    = row.get("ism_zscore"),
             ism_signal    = row.get("ism_signal"),
-            # TED Spread / FRA-OIS
+            # TED (always None) / SOFR - T-bill spread
             ted_spread    = row.get("ted_spread"),
             ted_zscore    = row.get("ted_spread_zscore"),
             ted_signal    = row.get("ted_signal"),
-            fra_ois_spread = row.get("fra_ois_spread"),
+            sofr_tbill_spread = row.get("sofr_tbill_spread"),
             # VIX Mean Reversion
             vix_lt_mean   = row.get("vix_lt_mean"),
             vix_mr_zscore = row.get("vix_mr_zscore"),
