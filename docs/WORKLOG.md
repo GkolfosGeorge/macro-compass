@@ -25,3 +25,23 @@ pandas 2. Επιπλέον, το `pyarrow` (που χρειάζεται το par
 **Πώς ελέγχεται.** `py -3.14 -m venv .venv`, μετά `.venv/Scripts/python -m pip install -r requirements.txt`
 και `python -c "import macro_analyzer"`. Όλα τα πακέτα εγκαταστάθηκαν στην 3.14.2 χωρίς πρόβλημα.
 Το `pytest` δεν έχει ακόμα τεστ (έρχονται στο 0.4).
+
+---
+
+## 0.2 — pandas 3: `fillna(method=...)` και `bfill`
+
+**Τι ήταν λάθος.** Στο `_compute_indicators` υπήρχαν τρία σημεία (real yields, ISM, TED) της μορφής
+`.reindex(..., method="ffill").fillna(method="bfill")`. Με pandas 3 το `fillna(method=...)` δίνει `TypeError`,
+άρα όποιος είχε FRED key έβλεπε το `load()` να σκάει. Το δεύτερο, πιο σοβαρό πρόβλημα: το `bfill`
+γεμίζει την αρχή του ιστορικού με την **πρώτη μελλοντική** τιμή της σειράς. Αυτό είναι lookahead.
+
+**Γιατί μετράει.** Ένα ιστορικό σήμα πρέπει να χρησιμοποιεί μόνο ό,τι ήταν γνωστό εκείνη τη μέρα.
+
+**Τι άλλαξα.** Κράτησα το `reindex(df.index, method="ffill")` και αφαίρεσα εντελώς το `.fillna(method="bfill")`
+(3 σημεία). Δεν έβαλα το `reindex(df.index).ffill()`, γιατί χάνει παρατηρήσεις που πέφτουν σε μέρες
+εκτός του `df.index` (π.χ. μηνιαία τιμή σε Σαββατοκύριακο). Οι πρώτες μέρες πριν από την πρώτη παρατήρηση
+μένουν πλέον NaN, αντί να γεμίζουν με μελλοντική τιμή. Έλεγξα και για άλλα deprecated APIs στο
+`macro_analyzer.py`: δεν βρέθηκαν (το `resample("ME")` είναι εντάξει).
+
+**Πώς ελέγχεται.** `grep -n "bfill\|fillna(method" macro_analyzer.py` δεν δείχνει κώδικα (μόνο τα σχόλια).
+Το FRED path καλύπτεται από το smoke test του 0.4.

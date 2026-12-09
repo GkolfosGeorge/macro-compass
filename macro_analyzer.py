@@ -686,9 +686,8 @@ class MacroAnalyzer:
 
         if "real_yield_10y" in p:
             # PRIMARY: DFII10 -- actual 10Y real yield (%)
-            ry = (p["real_yield_10y"]
-                  .reindex(df.index, method="ffill")
-                  .fillna(method="bfill"))
+            # No bfill: it would fill the start of history with future values.
+            ry = p["real_yield_10y"].reindex(df.index, method="ffill")
             df["real_yield_10y"]        = ry
             df["real_yield_10y_zscore"] = _rolling_zscore(ry, self.zscore_window)
             df["real_yield_10y_pct"]    = _rolling_percentile(ry, self.percentile_window)
@@ -828,9 +827,8 @@ class MacroAnalyzer:
 
         if "ism_pmi" in p:
             # Monthly data -> reindex to df.index
-            ism_raw = (p["ism_pmi"]
-                       .reindex(df.index, method="ffill")
-                       .fillna(method="bfill"))
+            # No bfill: it would fill the start of history with future values.
+            ism_raw = p["ism_pmi"].reindex(df.index, method="ffill")
             df["ism"]          = ism_raw
             df["ism_zscore"]   = _rolling_zscore(ism_raw, self.zscore_window)
             df["ism_pct"]      = _rolling_percentile(ism_raw, self.percentile_window)
@@ -850,9 +848,8 @@ class MacroAnalyzer:
 
         if "ted_spread" in p:
             # Reindex to df.index (avoids length mismatch)
-            ted = (p["ted_spread"]
-                   .reindex(df.index, method="ffill")
-                   .fillna(method="bfill"))
+            # No bfill: it would fill the start of history with future values.
+            ted = p["ted_spread"].reindex(df.index, method="ffill")
             df["ted_spread"]        = ted
             df["ted_spread_zscore"] = _rolling_zscore(ted, self.zscore_window)
             df["ted_spread_pct"]    = _rolling_percentile(ted, self.percentile_window)
