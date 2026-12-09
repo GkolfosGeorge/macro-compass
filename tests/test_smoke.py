@@ -102,11 +102,14 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
     def fake_fetch(self, series_id, name, start, force=False):
         requested.append(series_id)
         rng = np.random.default_rng(zlib.crc32(series_id.encode()))
+        if series_id == "BAMLH0A0HYM2":  # short history, like the real series
+            idx = pd.bdate_range("2019-01-01", periods=1000)
+            return pd.Series(3.5 + rng.normal(0, 0.1, len(idx)), index=idx, name=name)
         if series_id == "SOFR":  # starts late
             idx = pd.bdate_range(first_sofr, periods=1000)
             return pd.Series(1.0 + rng.normal(0, 0.05, len(idx)), index=idx, name=name)
         idx = pd.bdate_range(START, periods=N_DAYS)
-        base = {"DTB3": 1.2, "DFII10": 1.5}[series_id]
+        base = {"DTB3": 1.2, "DFII10": 1.5, "DGS2": 3.0}[series_id]
         return pd.Series(base + rng.normal(0, 0.05, N_DAYS), index=idx, name=name)
 
     monkeypatch.setattr(MacroAnalyzer, "_fetch_fred", fake_fetch)
@@ -130,3 +133,17 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
     assert ind["real_yield_10y"].notna().any()
     assert ind["real_yield_pressure"].equals(ind["real_yield_zscore_100d"] / 10.0)
     assert a.get_snapshot().signals["real_yields"].name == "Real Yields (DFII10)"
+
+
+    # Phase 1.3: informational 2Y / 10Y-2Y / HY OAS. Level + 1d change only.
+    assert "yield_2y" in ind.columns and "curve_10y_2y" in ind.columns
+    assert np.allclose(
+        ind["curve_10y_2y"].dropna(), (ind["yield_10y"] - ind["yield_2y"]).dropna()
+    )
+    first_oas = pd.Timestamp("2019-01-01")
+    assert ind["hy_oas"][: first_oas - pd.Timedelta(days=1)].isna().all()
+    assert ind["hy_oas"].notna().any() and ind["hy_oas_chg_1d"].notna().any()
+    for col in ("hy_oas_zscore", "hy_oas_pct"):
+        assert col not in ind.columns, "short-history series must not get z-score/percentile"
+    snap = a.get_snapshot()
+    assert snap.hy_oas is not None and snap.yield_2y is not None

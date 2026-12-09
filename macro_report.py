@@ -210,6 +210,22 @@ def print_macro_snapshot(snap: MacroSnapshot) -> None:
         print(f"  {'─'*60}")
         print(f"  {sp_val:+.2f} pp  |  plain rate difference, not a stress signal")
 
+    # ── 2Y, 10Y-2Y curve, HY OAS (FRED, informational) ────────
+    y2 = getattr(snap, "yield_2y", None)
+    oas = getattr(snap, "hy_oas", None)
+    if y2 is not None or oas is not None:
+        print(f"\n  {'─'*60}")
+        print(f"  2Y / CURVE / HY OAS (FRED, informational -- not in the score)")
+        print(f"  {'─'*60}")
+        if y2 is not None and pd.notna(y2):
+            c2 = getattr(snap, "curve_10y_2y", None)
+            c2s = f"  |  10Y-2Y: {c2:+.2f} pp" if c2 is not None and pd.notna(c2) else ""
+            print(f"  2Y: {y2:.2f}%{c2s}")
+        if oas is not None and pd.notna(oas):
+            ch = getattr(snap, "hy_oas_chg_1d", None)
+            chs = f" ({ch*100:+.0f} bp d/d)" if ch is not None and pd.notna(ch) else ""
+            print(f"  HY OAS: {oas:.2f}%{chs}  |  history only from 2023-12, no z-score")
+
     # ── Real Yields (DFII10 / TIP proxy) ─────────────────────
     ry_val = getattr(snap, "real_yield_10y", None)
     ry_z   = getattr(snap, "real_yield_zscore_100d", None)

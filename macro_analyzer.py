@@ -156,6 +156,8 @@ FRED_SERIES = {
     # January 2022, so neither is downloaded any more (Phase 1.1). The ism* / ted_*
     # fields of MacroSnapshot are kept for API compatibility and are always None.
     "real_yield_10y":    "DFII10",    # 10Y TIPS real yield, daily (from 2003)
+    "yield_2y":          "DGS2",      # 2Y Treasury yield, daily (informational)
+    "hy_oas":            "BAMLH0A0HYM2",  # ICE BofA US HY OAS, daily (informational)
     "sofr":              "SOFR",      # SOFR (LIBOR successor from 2018)
     "tbill_3m":          "DTB3",      # 3M T-Bill yield daily
 }
@@ -271,6 +273,12 @@ class MacroSnapshot:
     real_yield_10y:         Optional[float] = None
     real_yield_zscore_100d: Optional[float] = None
     real_yield_pressure:    Optional[float] = None
+
+    # Informational FRED series (not in the score)
+    yield_2y:       Optional[float] = None  # 2Y Treasury yield, %
+    curve_10y_2y:   Optional[float] = None  # 10Y - 2Y, percentage points
+    hy_oas:         Optional[float] = None  # ICE BofA US HY OAS, % (history only since 2023-12)
+    hy_oas_chg_1d:  Optional[float] = None  # 1-day change, percentage points
 
     # Earnings Yield Gap
     spy_pe:         Optional[float] = None
@@ -444,6 +452,8 @@ class MacroAnalyzer:
             print(f"\n📊 FRED data download...")
             fred_downloads = [
                 ("DFII10",  "real_yield_10y", "10Y Real Yield (TIPS)"),
+                ("DGS2",    "yield_2y",      "2Y Treasury (FRED)"),
+                ("BAMLH0A0HYM2", "hy_oas",    "US High Yield OAS (FRED)"),
                 ("SOFR",    "sofr",          "SOFR Rate"),
                 ("DTB3",    "tbill_3m_fred", "3M T-Bill (FRED)"),
             ]
@@ -822,6 +832,23 @@ class MacroAnalyzer:
             df["sofr_tbill_spread"]        = spread
             df["sofr_tbill_spread_zscore"] = _rolling_zscore(spread, self.zscore_window)
             df["sofr_tbill_spread_pct"]    = _rolling_percentile(spread, self.percentile_window)
+
+        # ── 10b. 2Y yield, 10Y-2Y curve, HY OAS (FRED, informational) ──
+        # Not used by the score or the classification. Documentation only.
+        # HY OAS: FRED only serves ~3 years (from 2023-12) for ICE BofA series, so
+        # no z-score / percentile is computed -- level and 1-day change only.
+        # No bfill: values before the first observation stay NaN.
+
+        if "yield_2y" in p:
+            y2 = p["yield_2y"].reindex(df.index, method="ffill")
+            df["yield_2y"] = y2
+            if "yield_10y" in df.columns:
+                df["curve_10y_2y"] = df["yield_10y"] - y2   # percentage points
+
+        if "hy_oas" in p:
+            oas = p["hy_oas"].reindex(df.index, method="ffill")
+            df["hy_oas"]        = oas            # percent
+            df["hy_oas_chg_1d"] = oas.diff()     # percentage points
 
         # -- 12. Cu/Gold vs 10Y Yield Divergence --
         # Measures divergence between growth expectations (Cu/Gold)
@@ -1280,6 +1307,11 @@ class MacroAnalyzer:
             real_yield_10y         = row.get("real_yield_10y"),
             real_yield_zscore_100d = row.get("real_yield_zscore_100d"),
             real_yield_pressure    = row.get("real_yield_pressure"),
+            # Informational FRED series
+            yield_2y       = row.get("yield_2y"),
+            curve_10y_2y   = row.get("curve_10y_2y"),
+            hy_oas         = row.get("hy_oas"),
+            hy_oas_chg_1d  = row.get("hy_oas_chg_1d"),
             # Earnings Yield Gap
             spy_pe         = row.get("spy_pe"),
             earnings_yield = row.get("earnings_yield"),
