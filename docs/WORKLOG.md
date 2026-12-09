@@ -99,3 +99,36 @@ pandas 2. Επιπλέον, το `pyarrow` (που χρειάζεται το par
 
 **Σημείωση.** Το FRED σενάριο του smoke test αναφέρεται στις σημερινές σειρές (NAPM/TEDRATE). Θα
 ενημερωθεί στο 1.1, όταν αφαιρεθούν.
+
+---
+
+## 0.5 — Notebooks από καθαρό clone, χωρίς FRED key
+
+**Τι ήταν λάθος.** (1) Στο `Macro_Analyzer.ipynb` η γραμμή `FRED_API_KEY = ...` ήταν σχολιασμένη, αλλά το
+επόμενο κελί έκανε `fred_api_key=FRED_API_KEY or None` → `NameError` σε όποιον δεν είχε ορίσει κλειδί.
+(2) Και τα δύο notebooks είχαν kernelspec `conda-base-py` («Python [conda env:base]»), που υπάρχει μόνο στο
+δικό σου μηχάνημα· σε καθαρό clone το headless τρέξιμο σκάει με `NoSuchKernel`. (3) Οι οδηγίες έλεγαν να
+γράψεις το κλειδί μέσα στο notebook, κάτι που οδηγεί σε secrets μέσα σε commits.
+
+**Γιατί μετράει.** Ο κανόνας 6 λέει «secrets μόνο από environment variables», και το gate της Φάσης 0
+απαιτεί να τρέχει το notebook από καθαρό clone.
+
+**Τι άλλαξα.**
+- `Macro_Analyzer.ipynb`: `FRED_API_KEY = os.environ.get("FRED_API_KEY")` (δίνει `None` αν λείπει). Το `os` ήταν
+  ήδη εισηγμένο στο πρώτο κελί. Ενημέρωσα και το markdown με τις οδηγίες.
+- `Macro_Demo.ipynb`: `fred_api_key = os.environ.get("FRED_API_KEY")`, και διόρθωσα την παράγραφο που
+  υποσχόταν «Real Yields, TED, SOFR» (δεν ισχύει όπως περιγράφεται, δες 1.1/1.2).
+- kernelspec → `python3` / "Python 3" και στα δύο.
+- Τα αρχεία γράφτηκαν μέσω JSON (`indent=1`, CRLF όπως πριν). Ο γύρος load/dump χωρίς αλλαγές έδινε
+  byte-identical αρχείο, άρα το diff περιέχει μόνο τις γραμμές που άλλαξα.
+- Δεν άγγιξα κελιά γραφημάτων.
+
+**Πώς ελέγχεται.** Εκτέλεση με `nbconvert --execute`, με `FRED_API_KEY` ξεκαθαρισμένο (`env -u FRED_API_KEY`):
+`Macro_Demo.ipynb` και `Macro_Analyzer.ipynb` τελείωσαν με exit 0. Το δεύτερο έτρεξε σε αντίγραφο έξω από
+το repo, γιατί γράφει γραφήματα στο `charts_print/`.
+
+**Σημείωση.** Για headless τρέξιμο χρειάζονται `nbconvert` και `ipykernel`, που **δεν** μπήκαν στο
+`requirements.txt` (όποιος ανοίγει notebooks έχει ήδη Jupyter). Αν θέλεις να μπουν, πες το.
+
+**Gate Φάσης 0:** `pytest` πράσινο (40 τεστ), `Macro_Demo.ipynb` τρέχει ως το τέλος. Επαληθεύτηκε στο ίδιο
+μηχάνημα με καθαρό `.venv` (όχι σε φρέσκο `git clone`).
