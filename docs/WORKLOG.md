@@ -45,3 +45,23 @@ pandas 2. Επιπλέον, το `pyarrow` (που χρειάζεται το par
 
 **Πώς ελέγχεται.** `grep -n "bfill\|fillna(method" macro_analyzer.py` δεν δείχνει κώδικα (μόνο τα σχόλια).
 Το FRED path καλύπτεται από το smoke test του 0.4.
+
+---
+
+## 0.3 — Αφαίρεση του global `warnings.filterwarnings("ignore")`
+
+**Τι ήταν λάθος.** Η γρ. 50 του `macro_analyzer.py` έκρυβε **όλα** τα warnings, για όλο το process που
+εισάγει το module (άρα και τα notebooks). Έτσι τα `FutureWarning`/`DeprecationWarning` του pandas, που
+προειδοποιούν ένα release νωρίτερα ότι κάτι θα σπάσει, δεν φαίνονταν ποτέ. Το `fillna(method=...)` του 0.2
+ήταν ακριβώς τέτοια περίπτωση.
+
+**Γιατί μετράει.** Ένα global «ignore» σε βιβλιοθήκη αλλάζει τη συμπεριφορά του προγράμματος που τη
+χρησιμοποιεί, και κρύβει τα σήματα κινδύνου.
+
+**Τι άλλαξα.** Αφαίρεσα το filter και το πλέον αχρησιμοποίητο `import warnings`. Έτρεξα πραγματικό
+`load(start="2000-01-01")` → `get_snapshot()` → `get_history()` χωρίς FRED key, με τα προεπιλεγμένα φίλτρα
+της Python: **δεν εμφανίστηκε κανένα warning**, άρα δεν χρειάστηκε στοχευμένο φίλτρο. (Με `-W default`
+βγαίνουν μόνο `ResourceWarning` για unclosed sqlite από το cache του yfinance· είναι εκτός του κώδικά μας
+και κρυμμένα από την Python εξ ορισμού.)
+
+**Πώς ελέγχεται.** `grep -n warnings macro_analyzer.py` δεν δίνει αποτέλεσμα· το `load()` τρέχει χωρίς εξόδους warning.

@@ -33,7 +33,6 @@ Usage:
 
 import json
 import time
-import warnings
 import numpy as np
 from scipy.stats import norm as _scipy_norm
 try:
@@ -46,8 +45,6 @@ import yfinance as yf
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
-
-warnings.filterwarnings("ignore")
 
 
 # ─────────────────────────────────────────────────────────────
