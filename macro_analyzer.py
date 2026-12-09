@@ -8,7 +8,7 @@ exclusively market-based signals from yfinance.
 Signals:
   - Commodity ratios   (Copper/Gold, Gold/Silver, Gold/Oil)
   - Yield curve        (10Y-2Y, 10Y-3M)
-  - Real yields        (TIP proxy)
+  - Real yields        (DFII10 from FRED; TIP proxy if no FRED key)
   - Credit spreads     (HYG/LQD)
   - Dollar trend       (DXY)
   - Sector rotation    (XL* ETFs)
@@ -155,6 +155,7 @@ FRED_SERIES = {
     # NAPM (ISM PMI) was removed from FRED in 2016 and TEDRATE stopped updating in
     # January 2022, so neither is downloaded any more (Phase 1.1). The ism* / ted_*
     # fields of MacroSnapshot are kept for API compatibility and are always None.
+    "real_yield_10y":    "DFII10",    # 10Y TIPS real yield, daily (from 2003)
     "sofr":              "SOFR",      # SOFR (LIBOR successor from 2018)
     "tbill_3m":          "DTB3",      # 3M T-Bill yield daily
 }
@@ -442,6 +443,7 @@ class MacroAnalyzer:
         if self.fred_api_key:
             print(f"\n📊 FRED data download...")
             fred_downloads = [
+                ("DFII10",  "real_yield_10y", "10Y Real Yield (TIPS)"),
                 ("SOFR",    "sofr",          "SOFR Rate"),
                 ("DTB3",    "tbill_3m_fred", "3M T-Bill (FRED)"),
             ]
@@ -1017,14 +1019,16 @@ class MacroAnalyzer:
         # ── Real Yield Pressure ───────────────────────────────
         ryp = row.get("real_yield_pressure")
         if pd.notna(ryp):
+            # Label the real source: DFII10 (FRED) when present on this row, else TIP proxy.
+            ry_name = "Real Yields (DFII10)" if pd.notna(row.get("real_yield_10y")) else "Real Yields (TIP proxy)"
             if ryp > 0.02:
                 bear_score += 1
-                signals["real_yields"] = SignalReading("Real Yields (TIP proxy)", ryp, None, None, "bearish", "Rising real yields - growth/gold headwind")
+                signals["real_yields"] = SignalReading(ry_name, ryp, None, None, "bearish", "Rising real yields - growth/gold headwind")
             elif ryp < -0.02:
                 bull_score += 1
-                signals["real_yields"] = SignalReading("Real Yields (TIP proxy)", ryp, None, None, "bullish", "Falling real yields - growth/gold tailwind")
+                signals["real_yields"] = SignalReading(ry_name, ryp, None, None, "bullish", "Falling real yields - growth/gold tailwind")
             else:
-                signals["real_yields"] = SignalReading("Real Yields (TIP proxy)", ryp, None, None, "neutral", "Stable real yields")
+                signals["real_yields"] = SignalReading(ry_name, ryp, None, None, "neutral", "Stable real yields")
 
         # ── SPY vs SMA200 ─────────────────────────────────────
         spy_above = row.get("spy_above_sma200")

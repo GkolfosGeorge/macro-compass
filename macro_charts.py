@@ -205,7 +205,7 @@ def signal_radar(snap: MacroSnapshot, ax=None) -> plt.Figure:
         z = sig.zscore
         if z is None or (isinstance(z, float) and np.isnan(z)):
             z = 0.0
-        names.append(sig.name.replace(" (TIP proxy)", "").replace(" (10Y-3M)", ""))
+        names.append(sig.name.replace(" (TIP proxy)", "").replace(" (DFII10)", "").replace(" (10Y-3M)", ""))
         # Normalize: bullish = positive, bearish = negative
         # # If bearish signal ____ ______ z (_._. Gold/Silver high = bearish) _ __________
         if sig.direction == "bearish" and z > 0:
@@ -1038,7 +1038,7 @@ def zscore_bar(snap: MacroSnapshot) -> go.Figure:
         z = sig.zscore
         if z is None or (isinstance(z, float) and np.isnan(z)):
             continue
-        names.append(sig.name.replace(" (TIP proxy)", "").replace(" (10Y-3M)", ""))
+        names.append(sig.name.replace(" (TIP proxy)", "").replace(" (DFII10)", "").replace(" (10Y-3M)", ""))
         zscores.append(round(z, 2))
         colors.append(DIRECTION_COLORS.get(sig.direction, "#7f8c8d"))
         p = sig.percentile

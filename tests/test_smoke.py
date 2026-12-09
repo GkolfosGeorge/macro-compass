@@ -80,6 +80,9 @@ def test_load_without_fred_key(offline, tmp_path):
     ind, hist, snap = _check_outputs(a)
     # No FRED key -> FRED-derived columns must not exist.
     assert "ism" not in ind.columns
+    # Without FRED the real-yield signal falls back to the TIP proxy, labelled honestly.
+    assert "real_yield_10y" not in ind.columns
+    assert snap.signals["real_yields"].name == "Real Yields (TIP proxy)"
     assert snap.ism is None or pd.isna(snap.ism)
 
 
@@ -103,7 +106,7 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
             idx = pd.bdate_range(first_sofr, periods=1000)
             return pd.Series(1.0 + rng.normal(0, 0.05, len(idx)), index=idx, name=name)
         idx = pd.bdate_range(START, periods=N_DAYS)
-        base = {"DTB3": 1.2}[series_id]
+        base = {"DTB3": 1.2, "DFII10": 1.5}[series_id]
         return pd.Series(base + rng.normal(0, 0.05, N_DAYS), index=idx, name=name)
 
     monkeypatch.setattr(MacroAnalyzer, "_fetch_fred", fake_fetch)
@@ -121,3 +124,9 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
     before = ind["sofr_tbill_spread"][: first_sofr - pd.Timedelta(days=1)]
     assert before.isna().all(), "SOFR spread was back-filled from the future"
     assert ind["sofr_tbill_spread"][first_sofr:].notna().any()
+
+    # Phase 1.2: DFII10 is downloaded and drives the real-yield signal, labelled as such.
+    assert "DFII10" in requested
+    assert ind["real_yield_10y"].notna().any()
+    assert ind["real_yield_pressure"].equals(ind["real_yield_zscore_100d"] / 10.0)
+    assert a.get_snapshot().signals["real_yields"].name == "Real Yields (DFII10)"

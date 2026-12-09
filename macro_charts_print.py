@@ -276,7 +276,7 @@ def signal_radar_print(snap: MacroSnapshot) -> plt.Figure:
         if np.isnan(z):
             z = 0.0
         short_name = (sig.name
-                      .replace(" (TIP proxy)", "")
+                      .replace(" (TIP proxy)", "").replace(" (DFII10)", "")
                       .replace(" (10Y-3M)", ""))
         names.append(short_name)
         if sig.direction == "bearish" and z > 0:
@@ -982,7 +982,7 @@ def zscore_bar_print(snap: MacroSnapshot) -> plt.Figure:
         if z is None or (isinstance(z, float) and np.isnan(z)):
             continue
         short_name = (sig.name
-                      .replace(" (TIP proxy)", "")
+                      .replace(" (TIP proxy)", "").replace(" (DFII10)", "")
                       .replace(" (10Y-3M)", ""))
         names.append(short_name)
         zscores.append(round(z, 2))
