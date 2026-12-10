@@ -174,6 +174,32 @@ EYG_NEUTRAL_L =  0.015   # lower neutral zone
 EYG_WARNING   =  0.005   # < 0.5%: compressed -- warning
 EYG_DANGER    =  0.000   # < 0%: negative -- crisis signal
 
+# FRED downloads: (series id, internal name, label)
+FRED_DOWNLOADS = [
+    ("DFII10",        "real_yield_10y", "10Y Real Yield (TIPS)"),
+    ("DGS2",          "yield_2y",       "2Y Treasury (FRED)"),
+    ("BAMLH0A0HYM2",  "hy_oas",         "US High Yield OAS (FRED)"),
+    ("SOFR",          "sofr",           "SOFR Rate"),
+    ("DTB3",          "tbill_3m_fred",  "3M T-Bill (FRED)"),
+]
+
+# Forward-fill limits (rows of the business-day index). A series that stops updating
+# must turn into NaN (and show as "stale"), not silently repeat its last value.
+FFILL_LIMITS = {"daily": 3, "weekly": 10, "monthly": 45}
+SERIES_FREQ  = {}          # name -> "weekly"/"monthly"; everything else is daily
+JUMP_SIGMAS  = 8.0         # data quality: daily moves beyond this many sigma are reported
+# Series that are rates/spreads (changes measured in points, not %)
+_RATE_SERIES = ("yield_", "real_yield", "sofr", "tbill", "hy_oas")
+
+
+def _ffill_limit(name: str) -> int:
+    return FFILL_LIMITS[SERIES_FREQ.get(name, "daily")]
+
+
+# Errors swallowed by _download_symbol, keyed by symbol, read by MacroAnalyzer.load()
+_DOWNLOAD_ERRORS: dict = {}
+
+
 # SPY trailing P/E comes from yfinance info (a single value for TODAY only).
 # There is no fallback value: if it is missing, EYG is None (never a made-up number).
 
@@ -331,6 +357,7 @@ def _download_symbol(
                 auto_adjust = True,
             )
             if raw is None or raw.empty:
+                _DOWNLOAD_ERRORS[symbol] = "empty response from Yahoo Finance"
                 time.sleep(1)
                 continue
 
@@ -344,6 +371,7 @@ def _download_symbol(
                 return close
 
         except Exception as e:
+            _DOWNLOAD_ERRORS[symbol] = f"{type(e).__name__}: {str(e)[:150]}"
             if attempt < retries - 1:
                 time.sleep(1)
 
@@ -423,6 +451,8 @@ class MacroAnalyzer:
         self._start: Optional[str] = None
         self._loaded: bool = False
         self._spy_pe: Optional[float] = None   # today's trailing P/E of SPY, or None
+        self._last_obs: dict = {}              # name -> Timestamp of last raw observation
+        self._errors:   dict = {}              # name -> download error text
 
     # ── Data Loading ──────────────────────────────────────────
 
@@ -436,6 +466,7 @@ class MacroAnalyzer:
         Then computes indicators and classifies phases.
         """
         self._start = start
+        self._errors = {}
         self.cache_folder.mkdir(parents=True, exist_ok=True)
 
         print(f"📡 Macro Analyzer — loading data from {start}...")
@@ -446,29 +477,29 @@ class MacroAnalyzer:
                 self._prices[name] = series
                 print(f"   ✅ {name:<12} ({symbol})  {len(series)} rows")
             else:
-                print(f"   ⚠️  {name:<12} ({symbol})  - failed")
+                self._errors[name] = _DOWNLOAD_ERRORS.pop(symbol, "no data returned")
+                print(f"   ⚠️  {name:<12} ({symbol})  - failed: {self._errors[name]}")
 
         # ── FRED data (optional) ──────────────────────────────
         if self.fred_api_key:
             print(f"\n📊 FRED data download...")
-            fred_downloads = [
-                ("DFII10",  "real_yield_10y", "10Y Real Yield (TIPS)"),
-                ("DGS2",    "yield_2y",      "2Y Treasury (FRED)"),
-                ("BAMLH0A0HYM2", "hy_oas",    "US High Yield OAS (FRED)"),
-                ("SOFR",    "sofr",          "SOFR Rate"),
-                ("DTB3",    "tbill_3m_fred", "3M T-Bill (FRED)"),
-            ]
-            for series_id, name, label in fred_downloads:
+            for series_id, name, label in FRED_DOWNLOADS:
                 series = self._fetch_fred(series_id, name, start, force_refresh)
                 if series is not None and len(series) > 10:
                     self._prices[name] = series
                     print(f"   ✅ {label:<25} {len(series)} rows")
                 else:
+                    self._errors.setdefault(name, "failed or empty")
                     print(f"   ⚠️  {label:<25} - failed or empty")
                 time.sleep(0.5)  # rate limit protection
         else:
             print("\n💡 FRED: skipped (no API key provided)")
             print("   For the SOFR - T-bill spread: MacroAnalyzer(fred_api_key='your_key')")
+
+        # Last raw observation of every primary series (before any filling)
+        self._last_obs = {
+            n: ser.dropna().index[-1] for n, ser in self._prices.items() if not ser.dropna().empty
+        }
 
         print("\n🔧 Computing indicators...")
         self._indicators = self._compute_indicators()
@@ -576,6 +607,7 @@ class MacroAnalyzer:
                 if attempt < 2:
                     time.sleep(2 ** attempt)
                     continue
+                self._errors[name] = f"{type(e).__name__}: {str(e)[:150]}"
                 print(f"   ⚠️  FRED {series_id}: {str(e)[:60]}")
                 return None
         return None
@@ -685,7 +717,7 @@ class MacroAnalyzer:
         if "real_yield_10y" in p:
             # PRIMARY: DFII10 -- actual 10Y real yield (%)
             # No bfill: it would fill the start of history with future values.
-            ry = p["real_yield_10y"].reindex(df.index, method="ffill")
+            ry = p["real_yield_10y"].reindex(df.index, method="ffill", limit=_ffill_limit("real_yield_10y"))
             df["real_yield_10y"]        = ry
             df["real_yield_10y_zscore"] = _rolling_zscore(ry, self.zscore_window)
             df["real_yield_10y_pct"]    = _rolling_percentile(ry, self.percentile_window)
@@ -827,8 +859,8 @@ class MacroAnalyzer:
         # No bfill: it would fill the start of history with future values.
 
         if "sofr" in p and "tbill_3m_fred" in p:
-            sofr_d  = p["sofr"].reindex(df.index, method="ffill")
-            tbill_d = p["tbill_3m_fred"].reindex(df.index, method="ffill")
+            sofr_d  = p["sofr"].reindex(df.index, method="ffill", limit=_ffill_limit("sofr"))
+            tbill_d = p["tbill_3m_fred"].reindex(df.index, method="ffill", limit=_ffill_limit("tbill_3m_fred"))
             spread  = (sofr_d - tbill_d).dropna()
             df["sofr_tbill_spread"]        = spread
             df["sofr_tbill_spread_zscore"] = _rolling_zscore(spread, self.zscore_window)
@@ -841,13 +873,13 @@ class MacroAnalyzer:
         # No bfill: values before the first observation stay NaN.
 
         if "yield_2y" in p:
-            y2 = p["yield_2y"].reindex(df.index, method="ffill")
+            y2 = p["yield_2y"].reindex(df.index, method="ffill", limit=_ffill_limit("yield_2y"))
             df["yield_2y"] = y2
             if "yield_10y" in df.columns:
                 df["curve_10y_2y"] = df["yield_10y"] - y2   # percentage points
 
         if "hy_oas" in p:
-            oas = p["hy_oas"].reindex(df.index, method="ffill")
+            oas = p["hy_oas"].reindex(df.index, method="ffill", limit=_ffill_limit("hy_oas"))
             df["hy_oas"]        = oas            # percent
             df["hy_oas_chg_1d"] = oas.diff()     # percentage points
 
@@ -893,7 +925,10 @@ class MacroAnalyzer:
         # get_snapshot() computes it for the latest day only (informational).
         self._spy_pe = self._fetch_spy_pe()
 
-        df = df.ffill().sort_index()
+        # Limited forward fill (was unlimited): bridges holidays / calendar mismatches
+        # between markets, but a series that has stopped updating turns into NaN
+        # instead of repeating its last value as if it were current.
+        df = df.ffill(limit=FFILL_LIMITS["daily"]).sort_index()
 
         return df
 
@@ -906,6 +941,57 @@ class MacroAnalyzer:
             return float(pe) if pe is not None and float(pe) > 0 else None
         except Exception:
             return None
+
+    # ── Data quality ──────────────────────────────────────────
+
+    @staticmethod
+    def _detect_jumps(name: str, series: pd.Series) -> list:
+        """Dates where the daily move exceeds JUMP_SIGMAS sigma of the series' own moves.
+        Report only (futures rolls look like this); nothing is corrected. Uses the full
+        sample, which is fine for a diagnostic that never feeds the model."""
+        x = series.dropna()
+        x = x[~x.index.duplicated()]
+        if len(x) < 30:
+            return []
+        is_rate = name.startswith(_RATE_SERIES)
+        chg = x.diff() if (is_rate or (x <= 0).any()) else x.pct_change()
+        chg = chg.dropna()
+        sd = chg.std()
+        if not np.isfinite(sd) or sd == 0:
+            return []
+        return [d for d in chg.index[(chg - chg.mean()).abs() > JUMP_SIGMAS * sd]]
+
+    def data_quality_report(self, today: Optional[pd.Timestamp] = None) -> pd.DataFrame:
+        """
+        One row per primary series: last observation, age in business days and a status.
+          ok      -- age <= the forward-fill limit of the series
+          stale   -- older than that (its filled values stop after the limit)
+          missing -- not downloaded at all (see the `error` column)
+        Also lists daily moves beyond 8 sigma (n_jumps / jump_dates), e.g. futures rolls.
+        `today` defaults to the current date.
+        """
+        self._check_loaded()
+        today = pd.Timestamp(today if today is not None else pd.Timestamp.today()).normalize()
+        entries = [(n, sym, "yfinance") for n, sym in SYMBOLS.items()]
+        if self.fred_api_key:
+            entries += [(n, sid, "FRED") for sid, n, _ in FRED_DOWNLOADS]
+        rows = []
+        for name, symbol, source in entries:
+            freq = SERIES_FREQ.get(name, "daily")
+            last = self._last_obs.get(name)
+            if last is None or name not in self._prices:
+                rows.append(dict(series=name, source=source, symbol=symbol, freq=freq,
+                                 last_obs=pd.NaT, age_bdays=np.nan, status="missing",
+                                 error=self._errors.get(name, "not downloaded"),
+                                 n_jumps=0, jump_dates=[]))
+                continue
+            age = int(np.busday_count(last.date(), today.date()))
+            jumps = self._detect_jumps(name, self._prices[name])
+            rows.append(dict(series=name, source=source, symbol=symbol, freq=freq,
+                             last_obs=last, age_bdays=age,
+                             status="ok" if age <= FFILL_LIMITS[freq] else "stale",
+                             error="", n_jumps=len(jumps), jump_dates=jumps))
+        return pd.DataFrame(rows).set_index("series")
 
     # ── Cycle Classification ──────────────────────────────────
 
