@@ -547,3 +547,37 @@ ffill με όριο 3 του 1.6 γεμίζει ένα σύντομο κενό �
 **1.341 (97,8%)** (αλλαγή κλίμακας). Αναλυτικά: DFII10 → 10 εβδομάδες φάσης· EYG → 0 φάσης, 238 risk mode, score· ffill
 όριο, τιμές ≤ 0, probit → 0· hysteresis (N = 8) → 161 φάσης, με κάθε αλλαγή φάσης να επιβεβαιώνεται 7 εβδομάδες
 αργότερα. Αρχεία: `docs/phase_history_before.csv`, `phase_history_pre_hysteresis.csv`, `phase_history_after.csv`.
+
+---
+
+## 7.2 — Daily snapshot JSON (schema v1)
+
+**Τι χρειαζόταν.** Ένα σταθερό, versioned έγγραφο για κάθε ημέρα: από αυτό θα βγει το mail, θα συγκρίνεται με τη
+χθεσινή, και θα μαζεύεται το point-in-time ιστορικό της Φάσης 2.
+
+**Τι έφτιαξα** (`macro_daily.py`, η περιγραφή του schema είναι στο docstring του):
+- `build_snapshot(ma)` → `schema_version, as_of, generated_at, data_quality, levels, level_dates, changes, ratios,
+  probit_*, vix_mean_reversion, model_view_unvalidated, threshold_crossings_vs_prev_day`.
+- Μονάδες στο όνομα του κλειδιού· οι μεταβολές έχουν `"unit": "bp"` (αποδόσεις/spreads) ή `"pct"` (τιμές).
+  `m1` = 21 παρατηρήσεις, `ytd` από την τελευταία παρατήρηση του προηγούμενου έτους.
+- **Ποτέ παλιό νούμερο:** αν μια σειρά είναι `stale`/`missing`, το επίπεδο, οι μεταβολές και ο λόγος που τη χρειάζεται
+  γίνονται `null` και η σειρά αναφέρεται στο `data_quality`. Χωρίς FRED key: `fred: "no_api_key"`, status `degraded`.
+- Οι καμπύλες υπολογίζονται από τιμές **της ίδιας ημερομηνίας** (η 10Y−2Y έχει την ημερομηνία του DGS2, μία μέρα πίσω),
+  αντί να μπερδεύουν σημερινό 10Y με χθεσινό 2Y.
+- **Δεν υπάρχουν** `asset_allocation`, `favor_sectors`, `avoid_sectors` (τεστ το ελέγχει).
+- `threshold_crossings` (ελληνικά) σε σχέση με το προηγούμενο καταγεγραμμένο: καμπύλες περνούν το 0, VIX περνά το 20
+  ή το 35 (τα `VIX_HIGH`/`VIX_STRESS` του analyzer), αλλαγή κατηγορίας probit, ωμής/επιβεβαιωμένης φάσης, risk mode,
+  inflation env. Τιμή που λείπει δεν μετρά ως αλλαγή.
+- `save_snapshot`: `snapshots/YYYY-MM-DD.json` και μία γραμμή στο `logs/macro_snapshots.jsonl`. Δεύτερο run την ίδια
+  μέρα αντικαθιστά τη γραμμή της· οι υπόλοιπες μένουν όπως είναι (το log δεν ξαναφτιάχνεται αναδρομικά).
+
+**Το μερικό σημερινό bar.** Τα futures διαπραγματεύονται σχεδόν όλο το 24ωρο, άρα το πρωί το Yahoo έχει ήδη bar με
+σημερινή ημερομηνία. Πρόσθεσα `MacroAnalyzer.load(end=...)` (νέα προαιρετική παράμετρος, το API μένει συμβατό): το
+daily run θα δίνει `end` = η προηγούμενη εργάσιμη, ώστε τίποτα να μην υπολογίζεται πάνω σε μισή συνεδρίαση.
+
+**Πραγματικό run (2026-12-10, με FRED key).** `as_of` 2026-12-09, `data_quality: ok`, ~4 KB το έγγραφο. Τα FRED
+νούμερα έχουν ημερομηνία 2026-12-08 (φαίνεται στο `level_dates`). Το run έγραψε σε προσωρινό φάκελο, όχι στο repo.
+
+**Πώς ελέγχεται.** `tests/test_macro_daily.py` (8 τεστ): σχήμα και JSON χωρίς NaN, καμία κατανομή/κλάδος,
+μεταβολές ίδιες με τις πρωτογενείς σειρές, null για stale/missing, FRED χωρίς κλειδί, `load(end=)`, πίνακας
+threshold crossings, αποθήκευση idempotent με κατεστραμμένη γραμμή.

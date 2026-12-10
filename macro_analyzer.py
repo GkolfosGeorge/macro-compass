@@ -571,10 +571,15 @@ class MacroAnalyzer:
         self,
         start: str = DEFAULT_START,
         force_refresh: bool = False,
+        end: Optional[pd.Timestamp] = None,
     ) -> "MacroAnalyzer":
         """
         Downloads or loads from cache all macro symbols.
         Then computes indicators and classifies phases.
+
+        end: if given, observations after this date are discarded before anything is
+        computed. The daily run uses it to drop today's partial bar (futures trade
+        almost around the clock, so Yahoo already has a "today" bar in the morning).
         """
         self._start = start
         self._errors = {}
@@ -612,6 +617,11 @@ class MacroAnalyzer:
         else:
             print("\n💡 FRED: skipped (no API key provided)")
             print("   For the SOFR - T-bill spread: MacroAnalyzer(fred_api_key='your_key')")
+
+        if end is not None:
+            end = pd.Timestamp(end).normalize() + pd.Timedelta(days=1)
+            self._prices = {n: ser[ser.index < end] for n, ser in self._prices.items()}
+            self._prices = {n: ser for n, ser in self._prices.items() if not ser.empty}
 
         # Last raw observation of every primary series (before any filling)
         self._last_obs = {
