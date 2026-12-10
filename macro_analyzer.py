@@ -146,7 +146,9 @@ DXY_WEAK   = -0.03   # -3% -> weak dollar
 CG_GROWTH    = 0.0010  # ratio high -> growth optimism
 CG_RECESSION = 0.0005  # ratio low  -> slowdown
 
-# Cache
+# Cache. Freshness is decided by the DATE of the last cached observation (see
+# _cache_is_fresh), not by the age of the file; cache_hours is kept only so that old
+# call sites (MacroAnalyzer(cache_hours=...)) keep working, and is no longer used.
 DEFAULT_CACHE_HOURS = 24
 DEFAULT_START = "2000-01-01"
 
@@ -378,6 +380,45 @@ def _download_symbol(
     return None
 
 
+def _expected_last_bday(today: Optional[pd.Timestamp] = None) -> pd.Timestamp:
+    """Latest business day whose daily bar should be complete: the one BEFORE today
+    (today's bar may not exist yet, or be partial while the market is open)."""
+    today = pd.Timestamp(today if today is not None else pd.Timestamp.today()).normalize()
+    return pd.Timestamp(np.busday_offset(today.date(), -1, roll="forward"))
+
+
+def _cache_is_fresh(
+    series: pd.Series,
+    written: pd.Timestamp,
+    *,
+    fred: bool = False,
+    today: Optional[pd.Timestamp] = None,
+) -> bool:
+    """
+    Is a cached series good enough to skip the download?
+
+    yfinance: its last observation must be >= the last expected business day AND the
+    file must have been written on a later day than that observation (a file written
+    during a session may hold a partial bar for its last date).
+    FRED: same, but FRED publishes with ~1-2 days of delay, so a file already written
+    today is accepted when its last observation is within the daily fill limit.
+    Holidays only cause an extra download, never stale data.
+    """
+    s = series.dropna()
+    if s.empty:
+        return False
+    today    = pd.Timestamp(today if today is not None else pd.Timestamp.today()).normalize()
+    expected = _expected_last_bday(today)
+    last     = s.index[-1].normalize()
+    written  = pd.Timestamp(written).normalize()
+    if fred:
+        if last >= expected:
+            return True
+        floor = pd.Timestamp(np.busday_offset(expected.date(), -FFILL_LIMITS["daily"], roll="backward"))
+        return written == today and last >= floor
+    return last >= expected and written > last
+
+
 def _roc(series: pd.Series, periods: int = 20) -> pd.Series:
     """Rate of change."""
     return series.pct_change(periods)
@@ -522,18 +563,18 @@ class MacroAnalyzer:
         """Cache-aware download for a single symbol."""
         cache_path = self.cache_folder / f"{name}.parquet"
 
-        # Check cache
+        # Check cache (fresh = last observation is up to date, see _cache_is_fresh)
         if not force and cache_path.exists():
-            age_hours = (time.time() - cache_path.stat().st_mtime) / 3600
-            if age_hours < self.cache_hours:
-                try:
-                    s = pd.read_parquet(cache_path).squeeze()
-                    s.index = pd.to_datetime(s.index).tz_localize(None)
-                    # Check if cache covers the requested start date
-                    if not s.empty and s.index[0] <= pd.Timestamp(start) + pd.Timedelta(days=30):
-                        return s[s.index >= pd.Timestamp(start)]
-                except Exception:
-                    pass
+            try:
+                s = pd.read_parquet(cache_path).squeeze()
+                s.index = pd.to_datetime(s.index).tz_localize(None)
+                written = pd.Timestamp.fromtimestamp(cache_path.stat().st_mtime)
+                # Check if cache covers the requested start date
+                if (not s.empty and _cache_is_fresh(s, written)
+                        and s.index[0] <= pd.Timestamp(start) + pd.Timedelta(days=30)):
+                    return s[s.index >= pd.Timestamp(start)]
+            except Exception:
+                pass
 
         # Download
         series = _download_symbol(symbol, start)
@@ -565,17 +606,16 @@ class MacroAnalyzer:
 
         cache_path = self.cache_folder / f"fred_{name}.parquet"
 
-        # Check cache
+        # Check cache (was: file younger than 24 x 24 hours = 24 DAYS)
         if not force and cache_path.exists():
-            age_hours = (time.time() - cache_path.stat().st_mtime) / 3600
-            if age_hours < self.cache_hours * 24:  # FRED data: 24x longer cache
-                try:
-                    s = pd.read_parquet(cache_path).squeeze()
-                    s.index = pd.to_datetime(s.index).tz_localize(None)
-                    if not s.empty:
-                        return s[s.index >= pd.Timestamp(start)]
-                except Exception:
-                    pass
+            try:
+                s = pd.read_parquet(cache_path).squeeze()
+                s.index = pd.to_datetime(s.index).tz_localize(None)
+                written = pd.Timestamp.fromtimestamp(cache_path.stat().st_mtime)
+                if not s.empty and _cache_is_fresh(s, written, fred=True):
+                    return s[s.index >= pd.Timestamp(start)]
+            except Exception:
+                pass
 
         # Download from FRED via fredapi (with retry)
         for attempt in range(3):

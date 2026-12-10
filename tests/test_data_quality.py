@@ -90,3 +90,59 @@ def test_nothing_is_filled_from_the_future(patched, tmp_path):
     ind = a.get_indicators()
     first_valid = ind["yield_curve"].first_valid_index()
     assert ind.loc[:first_valid, "yield_curve"].iloc[:-1].isna().all()
+
+
+# ── Phase 1.7: cache freshness by date, not by file age ─────────────────────
+
+T = pd.Timestamp
+
+
+def _s(last):
+    return pd.Series(1.0, index=pd.bdate_range(end=T(last), periods=50))
+
+
+@pytest.mark.parametrize("today,expected", [
+    ("2026-12-09", "2026-12-08"),   # Wed -> Tue
+    ("2026-12-07", "2026-12-04"),   # Mon -> Fri
+    ("2026-12-12", "2026-12-11"),   # Sat -> Fri
+    ("2026-12-13", "2026-12-11"),   # Sun -> Fri
+])
+def test_expected_last_business_day(today, expected):
+    assert ma_mod._expected_last_bday(T(today)) == T(expected)
+
+
+def test_yfinance_cache_freshness():
+    fresh = ma_mod._cache_is_fresh
+    today = T("2026-12-09")                      # Wed: expected last bar = Tue 12-08
+    assert fresh(_s("2026-12-08"), T("2026-12-09 07:30"), today=today)       # up to date
+    assert not fresh(_s("2026-12-07"), T("2026-12-09 07:30"), today=today)   # a day behind
+    # Written the same day as its last bar: that bar may have been partial.
+    assert not fresh(_s("2026-12-08"), T("2026-12-08 15:00"), today=today)
+    # The old rule (file younger than 24h) would have accepted this one:
+    assert not fresh(_s("2026-12-04"), T("2026-12-08 23:00"), today=today)
+
+
+def test_fred_cache_freshness_allows_publication_lag():
+    fresh = ma_mod._cache_is_fresh
+    today = T("2026-12-09")
+    # FRED's newest point is usually 1-2 days old: fine if the file was fetched today...
+    assert fresh(_s("2026-12-07"), T("2026-12-09 06:00"), fred=True, today=today)
+    # ...but a file from yesterday with the same content may be missing newer points.
+    assert not fresh(_s("2026-12-07"), T("2026-12-08 06:00"), fred=True, today=today)
+    # Fetched today but far behind: FRED itself is stale -> do not call it a hit.
+    assert not fresh(_s("2026-11-20"), T("2026-12-09 06:00"), fred=True, today=today)
+
+
+def test_load_symbol_redownloads_old_cache(tmp_path, monkeypatch):
+    calls = []
+
+    def fake(symbol, start, retries=3):
+        calls.append(symbol)
+        return _synthetic_series(symbol)
+
+    monkeypatch.setattr(ma_mod, "_download_symbol", fake)
+    a = MacroAnalyzer(cache_folder=str(tmp_path))
+    # Cache written a minute ago, but its data ends in 2019 -> must NOT be used.
+    _synthetic_series("GLD").to_frame().to_parquet(tmp_path / "gold.parquet")
+    out = a._load_symbol("gold", "GLD", START, force=False)
+    assert calls == ["GLD"] and out is not None
