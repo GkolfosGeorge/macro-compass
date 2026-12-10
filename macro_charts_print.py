@@ -3125,7 +3125,7 @@ def earnings_yield_gap_print(ma: MacroAnalyzer) -> plt.Figure:
     history = ma.get_history()
     inds    = ma.get_indicators()
     if history.empty or "eyg" not in inds.columns:
-        print("  EYG not found -- re-run ma.load()")
+        print("  EYG has no history (snapshot-only since Phase 1.4) -- chart skipped")
         return None
 
     weekly_h = history.resample("W").last()

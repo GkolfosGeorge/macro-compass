@@ -174,8 +174,8 @@ EYG_NEUTRAL_L =  0.015   # lower neutral zone
 EYG_WARNING   =  0.005   # < 0.5%: compressed -- warning
 EYG_DANGER    =  0.000   # < 0%: negative -- crisis signal
 
-# SPY PE ratio -- fetched via yfinance info
-SPY_PE_FALLBACK = 22.0  # fallback if not available
+# SPY trailing P/E comes from yfinance info (a single value for TODAY only).
+# There is no fallback value: if it is missing, EYG is None (never a made-up number).
 
 # ── Probit Recession Model (Estrella & Mishkin 1998) ─────────
 # P(recession in 12m) = Phi(beta0 + beta1 * spread)
@@ -280,7 +280,7 @@ class MacroSnapshot:
     hy_oas:         Optional[float] = None  # ICE BofA US HY OAS, % (history only since 2023-12)
     hy_oas_chg_1d:  Optional[float] = None  # 1-day change, percentage points
 
-    # Earnings Yield Gap
+    # Earnings Yield Gap -- informational, latest snapshot only (None for past dates)
     spy_pe:         Optional[float] = None
     earnings_yield: Optional[float] = None
     eyg:            Optional[float] = None
@@ -422,6 +422,7 @@ class MacroAnalyzer:
 
         self._start: Optional[str] = None
         self._loaded: bool = False
+        self._spy_pe: Optional[float] = None   # today's trailing P/E of SPY, or None
 
     # ── Data Loading ──────────────────────────────────────────
 
@@ -885,63 +886,26 @@ class MacroAnalyzer:
                 df["cg_yield_divergence"], self.zscore_window
             )
 
-        # ── 13. Earnings Yield Gap (EYG) ─────────────────────
-        # EYG = Earnings Yield (1/PE_spy) - 10Y Yield
-        # Measures whether equities are cheap or expensive vs bonds
-        # Uses SPY PE ratio from yfinance + yield_10y
-
-        if "yield_10y" in df.columns:
-            # Fetch trailing PE of SPY once
-            spy_pe = SPY_PE_FALLBACK
-            try:
-                import yfinance as _yf
-                spy_info = _yf.Ticker("SPY").info
-                spy_pe   = (spy_info.get("trailingPE") or
-                            spy_info.get("forwardPE") or
-                            SPY_PE_FALLBACK)
-            except Exception:
-                pass
-
-            # Earnings yield = 1 / PE (as %)
-            earnings_yield = 1.0 / max(spy_pe, 1.0)
-
-            # EYG = earnings yield - 10Y yield
-            # Both as decimals (e.g. 0.045 = 4.5%)
-            df["spy_pe"]        = spy_pe
-            df["earnings_yield"] = round(earnings_yield, 4)
-            df["eyg"] = (
-                earnings_yield - df["yield_10y"] / 100.0
-            ).round(4)
-
-            # Rolling EYG z-score (5Y) for historical context
-            df["eyg_zscore"] = _rolling_zscore(
-                df["eyg"], self.zscore_window
-            )
-            df["eyg_pct"] = _rolling_percentile(
-                df["eyg"], self.percentile_window
-            )
-
-            # Signal — based on historical mean
-            # EYG > 3%:  Bullish Equity Regime
-            # 1.5-2.5%:  Neutral / Stable
-            # < 0.5%:    High Risk
-            # < 0%:      Crisis Signal
-            df["eyg_signal"] = np.where(
-                df["eyg"] > EYG_BULLISH,                              "bullish",
-                np.where(df["eyg"] >= EYG_NEUTRAL_L,                  "neutral",
-                np.where(df["eyg"] >= EYG_WARNING,                    "compressed",
-                np.where(df["eyg"] >= EYG_DANGER,                     "high_risk",
-                                                                       "crisis")))
-            )
-
-            # Rolling EYG percentile vs history — shows where we stand vs past
-            df["eyg_pct"] = _rolling_percentile(
-                df["eyg"], self.percentile_window
-            )
+        # ── 13. Earnings Yield Gap (EYG) -- today only ────────
+        # The P/E is a single number fetched today. Applying it to past dates would
+        # make the "historical" EYG just a constant minus the 10Y yield (lookahead),
+        # so no EYG column exists in the history and EYG is not part of the score.
+        # get_snapshot() computes it for the latest day only (informational).
+        self._spy_pe = self._fetch_spy_pe()
 
         df = df.ffill().sort_index()
 
         return df
+
+    @staticmethod
+    def _fetch_spy_pe() -> Optional[float]:
+        """Trailing P/E of SPY from yfinance, or None. No fallback value."""
+        try:
+            import yfinance as _yf
+            pe = _yf.Ticker("SPY").info.get("trailingPE")
+            return float(pe) if pe is not None and float(pe) > 0 else None
+        except Exception:
+            return None
 
     # ── Cycle Classification ──────────────────────────────────
 
@@ -1070,42 +1034,6 @@ class MacroAnalyzer:
             else:
                 signals["equity_trend"] = SignalReading("Equity Trend (SPY)", spy_roc, None, None, "neutral", "SPY above SMA200, momentum fading")
 
-        # ── Earnings Yield Gap ────────────────────────────────
-        eyg_val = row.get("eyg")
-        if eyg_val is not None and pd.notna(eyg_val):
-            eyg_pct = eyg_val * 100  # as %
-            if eyg_pct > 1.0:  # > 1%: equity premium vs bonds (from 2.9% to ~35% of days)
-                bull_score += 1
-                signals["eyg"] = SignalReading(
-                    "Earnings Yield Gap", eyg_val,
-                    row.get("eyg_zscore"), None,
-                    "bullish",
-                    f"Equity premium vs bonds ({eyg_pct:+.1f}%)"
-                )
-            elif eyg_pct < 0.0:
-                bear_score += 2
-                signals["eyg"] = SignalReading(
-                    "Earnings Yield Gap", eyg_val,
-                    row.get("eyg_zscore"), None,
-                    "bearish",
-                    f"Crisis Signal — bonds dominating equities ({eyg_pct:+.1f}%)"
-                )
-            elif eyg_pct < 0.5:
-                bear_score += 1
-                signals["eyg"] = SignalReading(
-                    "Earnings Yield Gap", eyg_val,
-                    row.get("eyg_zscore"), None,
-                    "bearish",
-                    f"High Risk — bonds more attractive ({eyg_pct:+.1f}%)"
-                )
-            else:
-                signals["eyg"] = SignalReading(
-                    "Earnings Yield Gap", eyg_val,
-                    row.get("eyg_zscore"), None,
-                    "neutral",
-                    f"Neutral/Compressed ({eyg_pct:+.1f}%)"
-                )
-
         # ── Composite Classification ──────────────────────────
         total = bull_score + bear_score
         if total == 0:
@@ -1156,8 +1084,10 @@ class MacroAnalyzer:
         # ── Macro Score (0-10) ────────────────────────────────
         # Scores how favorable the environment is for equities
         # CG=2(z>0.3), YC=1(>1.5%), CR=1(z>0.5), VIX=1(<20),
-        # GS=1(z<-0.3), GO=0, RY=1(<-0.02), SPY=1, EYG=1(>1%) → max=9
-        max_possible = 9
+        # GS=1(z<-0.3), GO=0, RY=1(<-0.02), SPY=1 → max=8
+        # (was 9 when EYG counted +1; EYG left the score in Phase 1.4 because its
+        # history was computed with today's P/E, i.e. with lookahead)
+        max_possible = 8
         macro_score  = round(min(10, (bull_score / max_possible) * 10), 2)
 
         # ── Sector Rotation ───────────────────────────────────
@@ -1282,6 +1212,19 @@ class MacroAnalyzer:
 
         result = self._classify_row(row)
 
+        # EYG: informational, latest day only (see _compute_indicators, section 13)
+        spy_pe = earnings_yield = eyg = eyg_signal = None
+        if actual_date == self._indicators.index[-1] and self._spy_pe:
+            spy_pe = self._spy_pe
+            y10 = row.get("yield_10y")
+            if pd.notna(y10):
+                earnings_yield = round(1.0 / spy_pe, 4)
+                eyg = round(earnings_yield - y10 / 100.0, 4)
+                eyg_signal = ("bullish"    if eyg >  EYG_BULLISH   else
+                              "neutral"    if eyg >= EYG_NEUTRAL_L else
+                              "compressed" if eyg >= EYG_WARNING   else
+                              "high_risk"  if eyg >= EYG_DANGER    else "crisis")
+
         return MacroSnapshot(
             date          = actual_date,
             cycle_phase   = result["cycle_phase"],
@@ -1313,11 +1256,11 @@ class MacroAnalyzer:
             hy_oas         = row.get("hy_oas"),
             hy_oas_chg_1d  = row.get("hy_oas_chg_1d"),
             # Earnings Yield Gap
-            spy_pe         = row.get("spy_pe"),
-            earnings_yield = row.get("earnings_yield"),
-            eyg            = row.get("eyg"),
-            eyg_zscore     = row.get("eyg_zscore"),
-            eyg_signal     = row.get("eyg_signal"),
+            spy_pe         = spy_pe,
+            earnings_yield = earnings_yield,
+            eyg            = eyg,
+            eyg_zscore     = None,   # no history -> no z-score
+            eyg_signal     = eyg_signal,
             # ISM Manufacturing
             ism           = row.get("ism"),
             ism_zscore    = row.get("ism_zscore"),

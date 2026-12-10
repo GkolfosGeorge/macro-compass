@@ -147,3 +147,27 @@ def test_load_with_fred_key_uses_no_backfill(offline, tmp_path, monkeypatch):
         assert col not in ind.columns, "short-history series must not get z-score/percentile"
     snap = a.get_snapshot()
     assert snap.hy_oas is not None and snap.yield_2y is not None
+
+
+def test_eyg_is_snapshot_only_and_has_no_fallback(offline, tmp_path, monkeypatch):
+    """Phase 1.4: EYG is not in the history/score, needs a real P/E, never uses a made-up one."""
+    # No P/E available (yfinance disabled by the fixture): EYG must be None, not a fallback.
+    a = MacroAnalyzer(cache_folder=tmp_path).load(start=START)
+    ind = a.get_indicators()
+    assert not [c for c in ind.columns if c.startswith("eyg") or c in ("spy_pe", "earnings_yield")]
+    snap = a.get_snapshot()
+    assert snap.spy_pe is None and snap.eyg is None and snap.eyg_signal is None
+
+    # With a P/E: only the latest day gets EYG; earlier dates stay None.
+    monkeypatch.setattr(MacroAnalyzer, "_fetch_spy_pe", staticmethod(lambda: 20.0))
+    b = MacroAnalyzer(cache_folder=tmp_path).load(start=START)
+    latest = b.get_snapshot()
+    y10 = b.get_indicators()["yield_10y"].iloc[-1]
+    assert latest.spy_pe == 20.0
+    assert latest.eyg == pytest.approx(round(0.05 - y10 / 100.0, 4), abs=1e-4)
+    assert b.get_snapshot(b.get_indicators().index[-10]).eyg is None
+    # EYG must not change the classification of the latest day.
+    row = b.get_indicators().iloc[-1]
+    r1 = b._classify_row(row)
+    r2 = b._classify_row(row.drop(labels=[c for c in row.index if c.startswith("eyg")], errors="ignore"))
+    assert (r1["bull_score"], r1["bear_score"], r1["macro_score"]) == (r2["bull_score"], r2["bear_score"], r2["macro_score"])

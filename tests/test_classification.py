@@ -121,12 +121,12 @@ def test_classify_row_all_bullish(analyzer):
         "real_yield_pressure": -0.05,     # +1 bull
         "spy_above_sma200": 1,
         "spy_roc_60": 0.05,               # +1 bull
-        "eyg": 0.02,                      # 2% > 1%: +1 bull
+        "eyg": 0.02,                      # ignored since Phase 1.4 (not in the score)
     })
     r = analyzer._classify_row(row)
-    assert (r["bull_score"], r["bear_score"]) == (9, 0)
+    assert (r["bull_score"], r["bear_score"]) == (8, 0)
     assert r["risk_mode"] == "risk_on"
-    assert r["macro_score"] == 10.0       # 9 / max_possible(9) * 10
+    assert r["macro_score"] == 10.0       # 8 / max_possible(8) * 10
     assert r["cycle_phase"] == "early_expansion"
     assert r["inflation_env"] == "low"    # no momentum inputs -> defaults
     assert r["dollar_trend"] == "neutral"
@@ -145,10 +145,10 @@ def test_classify_row_all_bearish(analyzer):
         "gold_oil_zscore": 2.0,           # +1 bear
         "real_yield_pressure": 0.05,      # +1 bear
         "spy_above_sma200": 0,            # +1 bear
-        "eyg": -0.01,                     # < 0%: +2 bear
+        "eyg": -0.01,                     # ignored since Phase 1.4 (was +2 bear)
     })
     r = analyzer._classify_row(row)
-    assert (r["bull_score"], r["bear_score"]) == (0, 14)
+    assert (r["bull_score"], r["bear_score"]) == (0, 12)
     assert r["risk_mode"] == "risk_off"
     assert r["macro_score"] == 0.0
     assert r["cycle_phase"] == "late_contraction"
