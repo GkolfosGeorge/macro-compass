@@ -234,6 +234,13 @@ PROBIT_BETA0 = -0.6045
 PROBIT_BETA1 = -0.7374
 PROBIT_HORIZON = 252  # 12 months forward
 
+# Cycle phase hysteresis (causal). The confirmed phase only changes after a new raw
+# phase has lasted this many CONSECUTIVE weeks; until then the previous phase stays.
+# 8 weeks keeps the meaning of the old retroactive smoothing (MIN_PHASE_WEEKS = 8) but
+# it means the confirmed phase lags a real turning point by ~2 months. 4 would react
+# faster with more false switches. PROVISIONAL: the choice is Giorgos' (see CLAUDE.md 9.1).
+PHASE_CONFIRM_WEEKS = 8
+
 # NBER Recession periods (hardcoded — do not change)
 NBER_RECESSIONS = [
     ("2001-03-01", "2001-11-01"),  # dot-com
@@ -274,6 +281,12 @@ class MacroSnapshot:
 
     # Raw signals
     signals:         dict = field(default_factory=dict)
+
+    # cycle_phase is the CONFIRMED phase (hysteresis, PHASE_CONFIRM_WEEKS). The values
+    # below describe today's raw reading and whether a switch is being counted.
+    cycle_phase_raw:      Optional[str] = None   # today's unconfirmed phase
+    phase_change_pending: bool          = False  # raw phase differs and is being counted
+    weeks_in_candidate:   int           = 0      # consecutive weeks of the candidate phase
 
     # Asset rotation suggestions
     favor_sectors:   list = field(default_factory=list)
@@ -403,6 +416,38 @@ def _download_symbol(
     return None
 
 
+def _apply_phase_hysteresis(raw_phases, confirm_weeks: int = PHASE_CONFIRM_WEEKS):
+    """
+    Causal replacement for the old phase smoothing. Input: raw weekly phases in time
+    order. Each output element depends only on the inputs up to and including it.
+
+    The confirmed phase starts as the first raw phase. A raw phase different from the
+    confirmed one becomes a *candidate*; if it persists for `confirm_weeks` consecutive
+    weeks it is confirmed (on the week the count reaches the threshold). If the raw
+    phase changes again (to another phase, or back to the confirmed one) the count
+    restarts. Returns three lists: confirmed phase, change_pending (bool),
+    weeks_in_candidate (int, 0 when nothing is pending).
+    """
+    confirmed, pending, weeks = [], [], []
+    current, cand, count = None, None, 0
+    for ph in raw_phases:
+        if current is None:
+            current = ph
+        elif ph == current:
+            cand, count = None, 0
+        else:
+            if ph == cand:
+                count += 1
+            else:
+                cand, count = ph, 1
+            if count >= confirm_weeks:
+                current, cand, count = ph, None, 0
+        confirmed.append(current)
+        pending.append(cand is not None)
+        weeks.append(count)
+    return confirmed, pending, weeks
+
+
 def _expected_last_bday(today: Optional[pd.Timestamp] = None) -> pd.Timestamp:
     """Latest business day whose daily bar should be complete: the one BEFORE today
     (today's bar may not exist yet, or be partial while the market is open)."""
@@ -517,6 +562,7 @@ class MacroAnalyzer:
         self._spy_pe: Optional[float] = None   # today's trailing P/E of SPY, or None
         self._last_obs: dict = {}              # name -> Timestamp of last raw observation
         self._errors:   dict = {}              # name -> download error text
+        self._weekly_raw: Optional[pd.Series] = None   # raw weekly cycle phases
         self._nonpositive: dict = {}           # name -> dates of dropped prices <= 0
 
     # ── Data Loading ──────────────────────────────────────────
@@ -1308,40 +1354,16 @@ class MacroAnalyzer:
 
         weekly_df = pd.DataFrame(records).set_index("date")
 
-        # ── Phase Smoothing (iterative) ───────────────────────
-        # If a phase lasts less than MIN_PHASE_WEEKS weeks,
-        # it is replaced by the previous phase.
-        # Iterative: runs until nothing changes (converges in 2-3 passes).
-        MIN_PHASE_WEEKS = 8
-        MAX_PASSES      = 10  # safety limit
-
-        phases = weekly_df["cycle_phase"].tolist()
-
-        for _pass in range(MAX_PASSES):
-            smoothed = phases.copy()
-            changed  = False
-
-            i = 0
-            while i < len(phases):
-                current = phases[i]
-                j = i
-                while j < len(phases) and phases[j] == current:
-                    j += 1
-                duration = j - i
-
-                if duration < MIN_PHASE_WEEKS and i > 0:
-                    prev_phase = smoothed[i - 1]
-                    for k in range(i, j):
-                        smoothed[k] = prev_phase
-                    changed = True
-
-                i = j
-
-            phases = smoothed
-            if not changed:
-                break  # converged
-
-        weekly_df["cycle_phase"] = phases
+        # ── Phase confirmation (causal hysteresis) ────────────
+        # Replaces the old retroactive smoothing, which rewrote a phase that lasted
+        # < 8 weeks using the FUTURE (lookahead) and was not applied to get_snapshot().
+        # get_snapshot() uses the same function on the same raw weekly series.
+        self._weekly_raw = weekly_df["cycle_phase"].copy()
+        conf, pend, wks = _apply_phase_hysteresis(self._weekly_raw.tolist())
+        weekly_df["cycle_phase_raw"]      = self._weekly_raw
+        weekly_df["cycle_phase"]          = conf
+        weekly_df["phase_change_pending"] = pend
+        weekly_df["weeks_in_candidate"]   = wks
 
         # Forward-fill back to daily index for full compatibility
         daily_idx = self._indicators.index
@@ -1372,6 +1394,24 @@ class MacroAnalyzer:
 
         result = self._classify_row(row)
 
+        # Confirmed phase: same hysteresis as get_history(), over the weeks completed
+        # before this date plus today's raw reading as the latest point.
+        raw_today = result["cycle_phase"]
+        prior     = self._weekly_raw[self._weekly_raw.index < actual_date].tolist()
+        conf, pend, wks = _apply_phase_hysteresis(prior + [raw_today])
+        phase_conf, change_pending, weeks_cand = conf[-1], pend[-1], wks[-1]
+        # Rotation follows the confirmed phase so the snapshot is internally consistent
+        # (_get_asset_rotation itself is unchanged).
+        if phase_conf != raw_today:
+            favor, avoid, allocation = _get_asset_rotation(
+                cycle_phase   = phase_conf,
+                risk_mode     = result["risk_mode"],
+                inflation_env = result["inflation_env"],
+                dollar_trend  = result["dollar_trend"],
+            )
+            result["favor_sectors"], result["avoid_sectors"] = favor, avoid
+            result["asset_allocation"] = allocation
+
         # EYG: informational, latest day only (see _compute_indicators, section 13)
         spy_pe = earnings_yield = eyg = eyg_signal = None
         if actual_date == self._indicators.index[-1] and self._spy_pe:
@@ -1387,7 +1427,10 @@ class MacroAnalyzer:
 
         return MacroSnapshot(
             date          = actual_date,
-            cycle_phase   = result["cycle_phase"],
+            cycle_phase   = phase_conf,
+            cycle_phase_raw      = raw_today,
+            phase_change_pending = change_pending,
+            weeks_in_candidate   = weeks_cand,
             risk_mode     = result["risk_mode"],
             inflation_env = result["inflation_env"],
             dollar_trend  = result["dollar_trend"],
