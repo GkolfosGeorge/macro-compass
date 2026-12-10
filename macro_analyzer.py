@@ -222,6 +222,14 @@ _DOWNLOAD_ERRORS: dict = {}
 
 # ── Probit Recession Model (Estrella & Mishkin 1998) ─────────
 # P(recession in 12m) = Phi(beta0 + beta1 * spread)
+#
+# CAVEAT -- this is an APPROXIMATION of the published model, not a replication.
+# Estrella & Mishkin fit the probit on quarterly-average spreads between the 10Y
+# Treasury and the 3M Treasury expressed as bond-equivalent yields. Here the spread
+# is the DAILY ^TNX - ^IRX, and ^IRX is quoted on a discount basis (lower than the
+# bond-equivalent yield, more so at high rates). The coefficients are used as given
+# and the output is a rough guide, not the paper's probability. Where the spread is
+# missing the probability is NaN (never filled with a spread of 0).
 PROBIT_BETA0 = -0.6045
 PROBIT_BETA1 = -0.7374
 PROBIT_HORIZON = 252  # 12 months forward
@@ -748,7 +756,9 @@ class MacroAnalyzer:
         # ── 2b. Probit Recession Probability (Estrella & Mishkin) ─
         # P(recession in 12m) = Phi(beta0 + beta1 * spread_10y_3m)
         if "yield_curve" in df.columns:
-            spread = df["yield_curve"].fillna(0)
+            # NaN spread -> NaN probability. (It used to be fillna(0), which turned every
+            # missing day into a made-up ~27% recession probability.)
+            spread = df["yield_curve"]
             linear_index = PROBIT_BETA0 + PROBIT_BETA1 * spread
             df["probit_recession_prob"] = (
                 _scipy_norm.cdf(linear_index) * 100
@@ -762,7 +772,7 @@ class MacroAnalyzer:
                 df["probit_recession_prob"],
                 bins   = [0, 15, 30, 50, 100],
                 labels = ["low", "elevated", "high", "critical"],
-            ).astype(str)
+            ).astype(object)   # NaN stays NaN (astype(str) would turn it into "nan")
 
         # ── 3. Real Yields ────────────────────────────────────
         # Primary: DFII10 from FRED (10Y Real Treasury Rate, direct measurement)
@@ -1394,8 +1404,10 @@ class MacroAnalyzer:
             credit_spread = row.get("credit_spread_ratio"),
             vix           = row.get("vix"),
             dxy_roc       = row.get("dxy_roc_20"),
-            probit_recession_prob = row.get("probit_recession_prob"),
-            probit_signal         = row.get("probit_signal"),
+            probit_recession_prob = (None if pd.isna(row.get("probit_recession_prob", np.nan))
+                                     else row.get("probit_recession_prob")),
+            probit_signal         = (None if pd.isna(row.get("probit_signal", np.nan))
+                                     else row.get("probit_signal")),
             # Real Yields (DFII10)
             real_yield_10y         = row.get("real_yield_10y"),
             real_yield_zscore_100d = row.get("real_yield_zscore_100d"),

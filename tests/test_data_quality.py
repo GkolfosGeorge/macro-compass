@@ -185,3 +185,44 @@ def test_negative_oil_does_not_flip_gold_oil(tmp_path, monkeypatch):
     assert (a.get_indicators()["gold_oil"].dropna() > 0).all()    # no sign flip
     rep = a.data_quality_report(today=LAST_DAY + pd.offsets.BDay(1))
     assert rep.loc["oil", "n_nonpositive"] == 1 and rep.loc["gold", "n_nonpositive"] == 0
+
+
+# ── Phase 1.9: probit must not invent a probability where the spread is missing ──
+
+def test_probit_is_nan_where_spread_is_missing(tmp_path, monkeypatch):
+    from scipy.stats import norm
+    days = pd.bdate_range(START, periods=N_DAYS)
+    gap = days[1800:1806]                      # 6 business days without ^IRX
+
+    def fake(symbol, start, retries=3):
+        s = _synthetic_series(symbol)
+        return s.drop(gap) if symbol == "^IRX" else s
+
+    monkeypatch.setattr(ma_mod, "_download_symbol", fake)
+
+    class _NoNet:
+        def __init__(self, *a, **k):
+            raise RuntimeError("network disabled in tests")
+
+    monkeypatch.setattr(ma_mod.yf, "Ticker", _NoNet)
+    a = MacroAnalyzer(cache_folder=str(tmp_path)).load(start=START)
+    ind = a.get_indicators()
+
+    # The old code gave Phi(-0.6045) = 27.3% on a spread of 0; that must not appear.
+    fake_prob = round(float(norm.cdf(ma_mod.PROBIT_BETA0)) * 100, 2)
+    assert fake_prob == pytest.approx(27.28, abs=0.01)
+    limit = FFILL_LIMITS["daily"]
+    after_fill = ind.loc[gap[limit:], "probit_recession_prob"]
+    assert len(after_fill) == 6 - limit and after_fill.isna().all()
+    assert not (ind["probit_recession_prob"] == fake_prob).any()
+    sig = ind.loc[gap[limit:], "probit_signal"]
+    assert sig.isna().all() and not (ind["probit_signal"] == "nan").any()
+
+    # Elsewhere the formula is unchanged: Phi(beta0 + beta1 * spread) * 100.
+    d = days[1000]
+    expected = round(float(norm.cdf(ma_mod.PROBIT_BETA0 + ma_mod.PROBIT_BETA1 * ind.loc[d, "yield_curve"])) * 100, 2)
+    assert ind.loc[d, "probit_recession_prob"] == pytest.approx(expected)
+
+    # The snapshot reports "no value" as None, not NaN / "nan".
+    snap = a.get_snapshot(gap[-1])
+    assert snap.probit_recession_prob is None and snap.probit_signal is None
