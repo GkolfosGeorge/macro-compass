@@ -1,0 +1,5 @@
+# Development / notebook execution extras (not needed to run the analyzer)
+-r requirements.txt
+
+nbconvert==7.17.2   # run notebooks headless: jupyter nbconvert --execute
+ipykernel==7.4.0    # kernel for nbconvert / Jupyter
