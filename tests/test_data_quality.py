@@ -146,3 +146,42 @@ def test_load_symbol_redownloads_old_cache(tmp_path, monkeypatch):
     _synthetic_series("GLD").to_frame().to_parquet(tmp_path / "gold.parquet")
     out = a._load_symbol("gold", "GLD", START, force=False)
     assert calls == ["GLD"] and out is not None
+
+
+# ── Phase 1.8: prices <= 0 become NaN before any ratio ──────────────────────
+
+def test_drop_nonpositive_only_touches_prices():
+    idx = pd.bdate_range("2020-04-15", periods=6)
+    oil = pd.Series([20.0, 18.0, -37.6, 0.0, 10.0, 12.0], index=idx)
+    out, bad = ma_mod._drop_nonpositive("oil", oil)
+    assert list(bad) == [idx[2], idx[3]] and (out > 0).all() and len(out) == 4
+    # Rates may legitimately be 0 (^IRX in March 2020) or negative: untouched.
+    irx, bad = ma_mod._drop_nonpositive("yield_3m", oil)
+    assert bad == [] and len(irx) == 6
+    # Unknown / FRED series (real yields can be negative) are untouched too.
+    ry, bad = ma_mod._drop_nonpositive("real_yield_10y", oil)
+    assert bad == [] and len(ry) == 6
+
+
+def test_negative_oil_does_not_flip_gold_oil(tmp_path, monkeypatch):
+    def fake(symbol, start, retries=3):
+        s = _synthetic_series(symbol)
+        if symbol == "CL=F":
+            s = s.copy()
+            s.iloc[2000] = -37.0          # the 2020-04-20 artefact
+        return s
+
+    monkeypatch.setattr(ma_mod, "_download_symbol", fake)
+
+    class _NoNet:
+        def __init__(self, *a, **k):
+            raise RuntimeError("network disabled in tests")
+
+    monkeypatch.setattr(ma_mod.yf, "Ticker", _NoNet)
+    a = MacroAnalyzer(cache_folder=str(tmp_path)).load(start=START)
+    bad_day = pd.bdate_range(START, periods=N_DAYS)[2000]
+    assert a._nonpositive["oil"] == [bad_day]
+    assert (a._prices["oil"] > 0).all()
+    assert (a.get_indicators()["gold_oil"].dropna() > 0).all()    # no sign flip
+    rep = a.data_quality_report(today=LAST_DAY + pd.offsets.BDay(1))
+    assert rep.loc["oil", "n_nonpositive"] == 1 and rep.loc["gold", "n_nonpositive"] == 0

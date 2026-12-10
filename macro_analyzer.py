@@ -194,6 +194,21 @@ JUMP_SIGMAS  = 8.0         # data quality: daily moves beyond this many sigma ar
 _RATE_SERIES = ("yield_", "real_yield", "sofr", "tbill", "hy_oas")
 
 
+# yfinance series that are RATES (^TNX, ^IRX, ^TYX): zero is a legitimate value there
+# (^IRX was 0 in March 2020). Every other yfinance series is a price or an index level,
+# which can never be <= 0; a non-positive value is a data artefact (CL=F was -37.63 on
+# 2020-04-20) and would flip the sign of every ratio built on it.
+_RATE_SYMBOL_PREFIX = "yield_"
+
+
+def _drop_nonpositive(name: str, series: pd.Series) -> tuple:
+    """Returns (series without values <= 0, list of the dropped dates). Rates are untouched."""
+    if name.startswith(_RATE_SYMBOL_PREFIX) or name not in SYMBOLS:
+        return series, []
+    bad = series.index[series <= 0]
+    return (series.drop(bad) if len(bad) else series), list(bad)
+
+
 def _ffill_limit(name: str) -> int:
     return FFILL_LIMITS[SERIES_FREQ.get(name, "daily")]
 
@@ -494,6 +509,7 @@ class MacroAnalyzer:
         self._spy_pe: Optional[float] = None   # today's trailing P/E of SPY, or None
         self._last_obs: dict = {}              # name -> Timestamp of last raw observation
         self._errors:   dict = {}              # name -> download error text
+        self._nonpositive: dict = {}           # name -> dates of dropped prices <= 0
 
     # ── Data Loading ──────────────────────────────────────────
 
@@ -508,6 +524,7 @@ class MacroAnalyzer:
         """
         self._start = start
         self._errors = {}
+        self._nonpositive = {}
         self.cache_folder.mkdir(parents=True, exist_ok=True)
 
         print(f"📡 Macro Analyzer — loading data from {start}...")
@@ -515,6 +532,11 @@ class MacroAnalyzer:
         for name, symbol in SYMBOLS.items():
             series = self._load_symbol(name, symbol, start, force_refresh)
             if series is not None:
+                series, bad = _drop_nonpositive(name, series)
+                if bad:
+                    self._nonpositive[name] = bad
+                    print(f"   ⚠️  {name}: {len(bad)} price(s) <= 0 set to NaN "
+                          f"({', '.join(str(d.date()) for d in bad[:3])})")
                 self._prices[name] = series
                 print(f"   ✅ {name:<12} ({symbol})  {len(series)} rows")
             else:
@@ -1007,7 +1029,8 @@ class MacroAnalyzer:
           ok      -- age <= the forward-fill limit of the series
           stale   -- older than that (its filled values stop after the limit)
           missing -- not downloaded at all (see the `error` column)
-        Also lists daily moves beyond 8 sigma (n_jumps / jump_dates), e.g. futures rolls.
+        Also lists daily moves beyond 8 sigma (n_jumps / jump_dates), e.g. futures rolls,
+        and `n_nonpositive`: prices <= 0 that were set to NaN at load (e.g. CL=F 2020-04-20).
         `today` defaults to the current date.
         """
         self._check_loaded()
@@ -1023,14 +1046,15 @@ class MacroAnalyzer:
                 rows.append(dict(series=name, source=source, symbol=symbol, freq=freq,
                                  last_obs=pd.NaT, age_bdays=np.nan, status="missing",
                                  error=self._errors.get(name, "not downloaded"),
-                                 n_jumps=0, jump_dates=[]))
+                                 n_jumps=0, jump_dates=[], n_nonpositive=0))
                 continue
             age = int(np.busday_count(last.date(), today.date()))
             jumps = self._detect_jumps(name, self._prices[name])
             rows.append(dict(series=name, source=source, symbol=symbol, freq=freq,
                              last_obs=last, age_bdays=age,
                              status="ok" if age <= FFILL_LIMITS[freq] else "stale",
-                             error="", n_jumps=len(jumps), jump_dates=jumps))
+                             error="", n_jumps=len(jumps), jump_dates=jumps,
+                             n_nonpositive=len(self._nonpositive.get(name, []))))
         return pd.DataFrame(rows).set_index("series")
 
     # ── Cycle Classification ──────────────────────────────────
