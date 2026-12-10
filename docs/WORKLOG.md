@@ -516,3 +516,34 @@ ffill με όριο 3 του 1.6 γεμίζει ένα σύντομο κενό �
 
 **Πώς ελέγχεται.** Ανάγνωση του README απέναντι στον κώδικα (signatures συναρτήσεων, `FRED_API_KEY`,
 `PHASE_CONFIRM_WEEKS`)· το παράδειγμα εξόδου προέρχεται από πραγματικό run του `print_macro_snapshot`.
+
+---
+
+## Gate Φάσης 1 — φρέσκο clone σε προσωρινό φάκελο
+
+Όχι μόνο καθαρό venv: έγινε `git clone` του committed κώδικα (commit `8b46600`) σε κενό προσωρινό φάκελο, νέο
+`py -3.14 -m venv`, και `pip install -r requirements-dev.txt` (Python 3.14.2, `pip check`: χωρίς σπασμένες εξαρτήσεις).
+Το `requirements-dev.txt` (nbconvert 7.17.2, ipykernel 7.4.0) δημιουργήθηκε εδώ, όπως αποφασίστηκε.
+
+| Έλεγχος | Αποτέλεσμα |
+|---|---|
+| `pytest` στο clone | **68 passed, 1 skipped** (το skip είναι το `test_no_lookahead_real_prices`, γιατί το τοπικό fixture δεν υπάρχει στο clone, όπως πρέπει) |
+| `pytest` στο repo (με το τοπικό fixture) | 69 passed |
+| `Macro_Demo.ipynb` στο clone, χωρίς `FRED_API_KEY` | τρέχει ως το τέλος: 22 κελιά, 0 σφάλματα |
+| `Macro_Analyzer.ipynb` στο clone, χωρίς `FRED_API_KEY` | τρέχει ως το τέλος: 6 κελιά, 0 σφάλματα |
+| `data_quality_report()` σε πραγματικό run με key (2026-12-10) | **34/34 σειρές `ok`** (29 yfinance + 5 FRED) |
+| snapshot του run | επιβεβαιωμένη early_contraction, ωμή late_contraction, εκκρεμής αλλαγή (4 εβδομάδες), score 1,25 |
+
+**Σημαντική διόρθωση στη μέθοδο ελέγχου.** Την πρώτη φορά, το headless notebook έτρεξε σε kernel του συστήματος (το
+`python3` kernelspec έδειχνε στην εγκατάσταση Python 3.14 του συστήματος, όχι στο venv του clone), άρα δεν
+δοκίμαζε τις εξαρτήσεις του `requirements.txt`. Το ανακάλυψα από τη διαδρομή του `zmq` στην προειδοποίηση. Το επανέλαβα
+με kernel που δείχνει ρητά στο venv του clone (επαληθεύτηκε με probe: `pandas 3.0.5`, `macro_analyzer` από το clone) και
+τα παραπάνω αποτελέσματα είναι από αυτό. **Το ίδιο ισχύει πιθανότατα και για τον έλεγχο notebook της Φάσης 0**, που
+έγινε με την ίδια μέθοδο· η Φάση 1 τον επαληθεύει τώρα σωστά. Σε μηχάνημα με πολλές εγκαταστάσεις Python, το kernel
+πρέπει να δείχνει ρητά στο venv.
+
+**Συνολική επίδραση της Φάσης 1 στο ιστορικό φάσεων** (1.371 εβδομάδες, ίδια παγωμένα δεδομένα, από το baseline
+πριν τη Φάση 1 μέχρι τώρα): φάση κύκλου **161 (11,7%)**, risk mode **241 (17,6%)**, inflation env **0**, macro score
+**1.341 (97,8%)** (αλλαγή κλίμακας). Αναλυτικά: DFII10 → 10 εβδομάδες φάσης· EYG → 0 φάσης, 238 risk mode, score· ffill
+όριο, τιμές ≤ 0, probit → 0· hysteresis (N = 8) → 161 φάσης, με κάθε αλλαγή φάσης να επιβεβαιώνεται 7 εβδομάδες
+αργότερα. Αρχεία: `docs/phase_history_before.csv`, `phase_history_pre_hysteresis.csv`, `phase_history_after.csv`.

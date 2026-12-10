@@ -139,7 +139,10 @@ macro-compass/                     # this folder IS the repo root
 ├── macro_report.py          # Snapshot and historical analysis reports
 ├── Macro_Analyzer.ipynb     # Full interactive workflow (all charts, dev reload)
 ├── Macro_Demo.ipynb         # End-to-end walkthrough
-├── requirements.txt
+├── requirements.txt         # runtime + pytest (pinned)
+├── requirements-dev.txt     # + nbconvert / ipykernel to run the notebooks headless
+├── tests/                   # offline test suite (pytest)
+├── docs/WORKLOG.md          # what was changed and why (Greek)
 ├── LICENSE
 └── README.md
 ```
