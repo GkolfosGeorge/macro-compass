@@ -1,7 +1,7 @@
 # Macro Regime Analyzer
 
-A professional-grade macro cycle analysis engine built in Python.  
-Identifies the current economic regime, classifies cycle phases, and generates actionable signals for top-down investment frameworks.
+A macro cycle analysis engine in Python.  
+It reads market prices and FRED series, summarises the macro environment (rates, credit, commodities, dollar, volatility) and labels it with a cycle phase, a risk mode and a macro score. **The classification is not validated** (see [Limitations](#limitations)).
 
 ---
 
@@ -9,7 +9,7 @@ Identifies the current economic regime, classifies cycle phases, and generates a
 
 Most quantitative tools focus on price signals. This system works one level above — it reads the macro environment first, then derives investment implications from it.
 
-The analyzer monitors 9 macro signals across commodities, rates, credit, volatility, and currency markets. It classifies the current environment into one of four cycle phases and outputs a structured snapshot that can feed directly into portfolio construction or stock selection frameworks.
+The analyzer monitors macro signals across commodities, rates, credit, volatility, and currency markets. It classifies the current environment into one of four cycle phases and outputs a structured snapshot.
 
 **Cycle phases detected:**
 - Early Expansion
@@ -26,25 +26,36 @@ The analyzer monitors 9 macro signals across commodities, rates, credit, volatil
 | Copper / Gold ratio | HG=F / GC=F | Industrial demand vs safe haven |
 | Gold / Silver ratio | GC=F / SI=F | Risk appetite |
 | Yield curve | 10Y − 3M | Recession probability |
-| Earnings Yield Gap | SPY earnings yield vs 10Y | Equity valuation regime |
 | Credit spreads | HYG / LQD | Corporate stress |
 | Dollar index | DX-Y.NYB | Global liquidity conditions |
 | VIX | ^VIX | Market fear / complacency |
-| Real yields | DFII10 (FRED) | True cost of capital |
-| Cu/Gold–Yield divergence | Composite | Leading macro divergence signal |
+| Real yields | DFII10 (FRED); TIP ETF proxy without a FRED key | Cost of capital |
+| Cu/Gold–Yield divergence | Composite | Divergence between growth and bond signals |
+
+Shown for information only, **not part of the score or the classification**:
+
+| Series | Source | Note |
+|---|---|---|
+| Earnings Yield Gap | SPY trailing P/E vs 10Y | Latest day only; `None` if Yahoo has no P/E. No history is kept because the P/E is a single value fetched today |
+| 2Y yield, 10Y − 2Y | DGS2 (FRED) | |
+| High-yield OAS | BAMLH0A0HYM2 (FRED) | FRED serves only ~3 years (from 2023-12): level and 1-day change, no z-score |
+| SOFR − 3M T-bill | FRED | A plain rate difference, not a FRA-OIS or TED spread |
+
+---
 
 ---
 
 ## Features
 
-- **Macro Score (0–10)** — weighted composite of all signals into a single regime reading
-- **Probit Recession Probability** — Estrella & Mishkin (1998) model, calibrated on US data from 2000
+- **Macro Score (0–10)** — sum of signal votes scaled to 0–10 (maximum 8 votes); an unvalidated summary, not a forecast
+- **Probit Recession Probability** — the Estrella & Mishkin (1998) coefficients applied to the daily 10Y − 3M spread. This is an approximation of the published model, not a replication (see Limitations)
 - **VIX Mean Reversion model** — Ornstein-Uhlenbeck process to estimate VIX fair value and half-life
 - **Stagflation detection** — 5-state inflation classifier separating deflation, disinflation, normal, inflation, and stagflation
 - **Crisis timeline analysis** — pre-crisis signal behavior across 6 historical episodes (GFC 2008, Euro Crisis 2011, China Shock 2015, Q4 2018, COVID 2020, Bear Market 2022)
-- **24 interactive charts** (Plotly) and **33 print-ready charts** (Matplotlib 300dpi)
-- **Sector rotation guidance** per cycle phase
-- **Asset allocation output** per regime
+- **Phase confirmation without lookahead** — the confirmed cycle phase changes only after a new raw phase has lasted `PHASE_CONFIRM_WEEKS` (8) consecutive weeks, so it lags turning points by about two months. The snapshot also reports the raw phase and whether a change is pending
+- **Data quality report** — `data_quality_report()` lists the last observation, age and status (ok / stale / missing) of every input series, plus daily moves beyond 8σ (e.g. futures rolls)
+- **Interactive charts** (Plotly) and **print-ready charts** (Matplotlib, 300dpi)
+- **Sector rotation and asset allocation text** per cycle phase — generic textbook guidance, not validated
 
 ---
 
@@ -69,18 +80,14 @@ snap = ma.get_snapshot()
 print_macro_snapshot(snap)
 ```
 
-**Output:**
+**Output** (excerpt, run on 2026-12-10):
 ```
-═══════════════════════════════════════════════════════
-  MACRO SNAPSHOT — 2026-06-18
-═══════════════════════════════════════════════════════
-  Cycle Phase   : Early Contraction
-  Risk Mode     : Neutral
-  Inflation Env : Low
-  Macro Score   : 4.4 / 10
-  VIX           : 18.4
-  Yield Curve   : +0.87%  (10Y−3M)
-  Probit Rec.   : 12.3%
+  MACRO ENVIRONMENT - 10/12/2026
+  Cycle Phase:    Early Contraction
+  Risk Mode:      RISK OFF
+  Inflation Env:  STAGFLATION
+  Dollar Trend:   STRONG
+  Macro Score:    1.2 / 10
 ```
 
 ---
@@ -93,8 +100,8 @@ Generate all interactive charts:
 from macro_charts import phase_timeline, probit_recession, crisis_heatmap
 
 phase_timeline(ma).show()
-probit_recession(ma, snap).show()
-crisis_heatmap(ma, snap).show()
+probit_recession(ma).show()
+crisis_heatmap(ma).show()
 ```
 
 Generate print-ready static charts (300dpi PNG):
@@ -108,14 +115,17 @@ print_all(ma, snap, save=True, output_dir="charts_print")
 
 ## FRED API (optional)
 
-Some signals (Real Yields via DFII10, TED Spread, SOFR) require a free FRED API key.  
-Get one at [fred.stlouisfed.org](https://fred.stlouisfed.org/docs/api/api_key.html) — it takes 2 minutes.
+Real yields (DFII10), the 2Y yield, the high-yield OAS and the SOFR − T-bill spread come from FRED and need a free API key.  
+Get one at [fred.stlouisfed.org](https://fred.stlouisfed.org/docs/api/api_key.html) — it takes 2 minutes. The key is read from the `FRED_API_KEY` environment variable (never put it in code or notebooks):
 
 ```python
-ma = MacroAnalyzer(fred_api_key="your_key_here")
+import os
+ma = MacroAnalyzer(fred_api_key=os.environ.get("FRED_API_KEY"))
 ```
 
-Without a key, the analyzer runs on the remaining 7 signals with no interruption.
+Without a key everything that feeds the score still runs; real yields fall back to the TIP ETF proxy, and the FRED-only informational series are left empty.
+
+The old ISM PMI (NAPM) and TED spread (TEDRATE) series are no longer used: the first was removed from FRED in 2016 and the second stopped updating in January 2022.
 
 ---
 
@@ -140,16 +150,27 @@ All modules use flat, self-contained imports (e.g. `from macro_analyzer import M
 
 ## Related Projects
 
-`macro-compass` is part of a broader personal quant ecosystem — sibling projects that consume or complement its regime signals:
+`macro-compass` is one of several personal quant projects:
 
-- **Portfolio Analyzer** — position sizing and portfolio construction with a macro overlay. *(Live — [portfolio-analytics-toolkit](https://github.com/GkolfosGeorge/portfolio-analytics-toolkit))*
-- **Trading System — Mean Reversion** — regime-aware mean reversion strategy with backtesting, built on top of `macro-compass` signals. *(Launching shortly)*
+- **Portfolio Analyzer** — position sizing and portfolio construction. *(Live — [portfolio-analytics-toolkit](https://github.com/GkolfosGeorge/portfolio-analytics-toolkit))*
+- **Trading System — Mean Reversion** — mean reversion strategy with backtesting. It has its own market-regime detector and **does not use `macro-compass` yet**. Feeding it the macro context from this project is designed but not implemented.
 
 ## Roadmap
 
 - [ ] Trading System — Momentum/Hype Strategy — a second regime-aware trading script, complementing the mean-reversion system by capturing speculative, hype-driven momentum and herd behavior
 - [ ] Commodity Analyzer — dedicated signal engine for agricultural commodities (grains, rice, lumber, fertilizers) — energy and metals are already covered natively within `macro-compass`
 - [ ] Sector Rotation Scorer — momentum-weighted sector allocation
+
+---
+
+## Limitations
+
+- **The classification is not validated.** The cycle phase, risk mode, macro score, sector rotation and allocation text have not been tested against forward returns or any out-of-sample data. The probit is the only component with academic backing for recession prediction, and here it is an approximation.
+- **Thresholds are in-sample.** Several cut-offs were set while looking at the full history (for example, a comment in the code records a threshold relaxed "from 13% to ~25% of bullish days"). Results on the historical sample overstate what to expect going forward.
+- **Futures rolls.** The commodity series (HG=F, GC=F, SI=F, CL=F, PL=F) are continuous contracts with jumps at rolls, and CL=F went negative in April 2020. Prices at or below zero are dropped and large daily moves are reported by `data_quality_report()`, but the jumps are not corrected, so ratios and z-scores that include them are affected.
+- **Confirmed phase lags.** With the default 8-week confirmation, a real turning point shows up in the confirmed phase about two months late. A shorter window reacts faster with more false switches.
+- **Data sources.** Prices come from Yahoo Finance (unofficial, can be revised or missing) and rates from FRED, which publishes with a delay of one to two business days. The HY OAS history is short (since 2023-12).
+- Research and education only; not investment advice.
 
 ---
 
