@@ -139,6 +139,13 @@ macro-compass/                     # this folder IS the repo root
 ├── macro_report.py          # Snapshot and historical analysis reports
 ├── Macro_Analyzer.ipynb     # Full interactive workflow (all charts, dev reload)
 ├── Macro_Demo.ipynb         # End-to-end walkthrough
+├── macro_daily.py           # daily snapshot + mail (python macro_daily.py)
+├── macro_mail.py            # mail rendering
+├── macro_claude.py          # optional commentary via the Claude CLI
+├── macro_economy.py         # informational FRED figures and EUR/USD for the mail
+├── macro_send.py            # SMTP sending
+├── prompts/                 # commentary prompt
+├── deploy/                  # workflow for the private data repository + setup notes
 ├── requirements.txt         # runtime + pytest (pinned)
 ├── requirements-dev.txt     # + nbconvert / ipykernel to run the notebooks headless
 ├── tests/                   # offline test suite (pytest)

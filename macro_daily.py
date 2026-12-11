@@ -1,5 +1,14 @@
 """
-Daily macro snapshot.
+Daily macro snapshot and mail.
+
+    python macro_daily.py
+
+Environment:
+    FRED_API_KEY              optional; without it the FRED figures are missing
+    GMAIL_USER, GMAIL_APP_PASSWORD, ALERT_RECIPIENT   see macro_send.py
+    ALERT_DRY_RUN=1           print the mail; send nothing, store no history
+    MACRO_DATA_DIR            where snapshots/ and logs/ are written (default: here)
+    MACRO_SENT_MARKER         file created once a mail has left (used by the workflow)
 
 Builds a versioned JSON document from MacroAnalyzer, stores it
 (snapshots/YYYY-MM-DD.json and one line in logs/macro_snapshots.jsonl) and
@@ -28,6 +37,9 @@ economy          US figures from FRED (macro_economy.py): value, previous, date 
 big_moves        levels whose last daily change exceeds BIG_MOVE_SIGMAS standard
                  deviations of the previous year's daily changes
 threshold_crossings_vs_prev_day  what changed since the previous stored snapshot
+run_date, no_new_data  day of the run; true if this as_of was already stored by an
+                 earlier day's run (weekend, holiday). Such runs are not stored
+claude           headline, tone, key_drivers, news_sources, prompt_version, or error
 
 Deliberately absent: asset allocation and sector rotation (textbook, unvalidated).
 ytd is measured from the last observation of the previous calendar year.
@@ -35,6 +47,10 @@ ytd is measured from the last observation of the previous calendar year.
 
 import json
 import math
+import os
+import sys
+import tempfile
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -42,7 +58,11 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from macro_analyzer import MacroAnalyzer, VIX_HIGH, VIX_STRESS
+import macro_claude
+import macro_economy
+import macro_mail
+import macro_send
+from macro_analyzer import MacroAnalyzer, VIX_HIGH, VIX_STRESS, _expected_last_bday
 
 SCHEMA_VERSION = 1
 
@@ -350,3 +370,102 @@ def save_snapshot(doc: dict, snapshot_dir: Path = SNAPSHOT_DIR, log_path: Path =
             if not same_day:
                 kept.append(old)
     log_path.write_text("\n".join(kept + [line]) + "\n", encoding="utf-8", newline="\n")
+
+
+# ── daily run ───────────────────────────────────────────────
+
+HISTORY_START = "2000-01-01"
+_SECRETS = ("FRED_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GMAIL_USER", "GMAIL_APP_PASSWORD",
+            "ALERT_RECIPIENT")
+
+
+def collect(run_date: pd.Timestamp, env) -> dict:
+    """Downloads everything and returns the snapshot document (nothing is stored)."""
+    key = env.get("FRED_API_KEY") or None
+    with tempfile.TemporaryDirectory() as cache:
+        ma = MacroAnalyzer(cache_folder=cache, fred_api_key=key)
+        ma.load(start=HISTORY_START, force_refresh=True, end=_expected_last_bday(run_date))
+    return build_snapshot(ma, run_date=run_date,
+                          economy=macro_economy.fetch_economy(key, run_date),
+                          eurusd=macro_economy.fetch_eurusd(run_date))
+
+
+def _stored_earlier(doc: dict, log_path: Path) -> bool:
+    """True if an earlier DAY already stored this as_of. A re-run on the same day may
+    replace its entry; a later day must not rewrite what was seen the first time."""
+    return any(d.get("as_of") == doc["as_of"]
+               and str(d.get("generated_at", ""))[:10] < doc["generated_at"][:10]
+               for d in _read_log(log_path))
+
+
+def _scrub(text: str, env) -> str:
+    for name in _SECRETS:
+        value = env.get(name)
+        if value and len(value) >= 4:
+            text = text.replace(value, "***")
+    return text
+
+
+def _deliver(subject: str, text: str, html: Optional[str], env, send) -> bool:
+    """Sends, or prints on a dry run. False if the mail could not be sent."""
+    if env.get("ALERT_DRY_RUN") == "1":
+        print(f"\nDRY RUN — Subject: {subject}\n\n{text}")
+        return True
+    try:
+        send(subject, text, html, env=env)
+    except Exception as exc:
+        print(f"Mail NOT sent: {type(exc).__name__}: {_scrub(str(exc), env)}")
+        return False
+    if env.get("MACRO_SENT_MARKER"):
+        Path(env["MACRO_SENT_MARKER"]).write_text("sent\n", encoding="utf-8")
+    print("Mail sent.")
+    return True
+
+
+def run(env=None, run_date: Optional[pd.Timestamp] = None, collect=collect,
+        commentary=macro_claude.get_commentary, send=macro_send.send_mail) -> int:
+    """The whole daily job. Returns the process exit code."""
+    env = os.environ if env is None else env
+    run_date = pd.Timestamp(run_date if run_date is not None else pd.Timestamp.today()).normalize()
+    data_dir = Path(env.get("MACRO_DATA_DIR") or ".")
+    snapshot_dir, log_path = data_dir / SNAPSHOT_DIR, data_dir / LOG_PATH
+    dry = env.get("ALERT_DRY_RUN") == "1"
+
+    try:
+        doc = collect(run_date, env)
+        prev = previous_snapshot(doc["as_of"], log_path)
+        doc["run_date"] = _day(run_date)
+        doc["no_new_data"] = _stored_earlier(doc, log_path)
+        doc["threshold_crossings_vs_prev_day"] = (
+            [] if doc["no_new_data"] else threshold_crossings(prev, doc))
+
+        result = commentary(doc)
+        doc["claude"] = result.meta if result.error is None else {"error": result.error}
+
+        if not dry and not doc["no_new_data"]:
+            try:
+                save_snapshot(doc, snapshot_dir, log_path)
+            except Exception as exc:        # the mail still goes out, and says so
+                doc["data_quality"]["status"] = "degraded"
+                doc["data_quality"].setdefault("extra", []).append(
+                    f"το snapshot δεν αποθηκεύτηκε: {type(exc).__name__}")
+
+        view = dict(prev_as_of=prev["as_of"] if prev else None,
+                    commentary=result.sections, commentary_error=result.error)
+        subject = macro_mail.subject(doc, (result.meta or {}).get("headline"))
+        text = macro_mail.render_text(doc, **view)
+        html = macro_mail.render_html(doc, **view)
+    except Exception:
+        report = _scrub(traceback.format_exc(), env)
+        print(report)
+        _deliver(f"⚠️ 🌍 Macro Daily — {_day(run_date)} — δεν έτρεξε",
+                 "Το σημερινό run απέτυχε.\n\n" + report, None, env, send)
+        return 1
+
+    return 0 if _deliver(subject, text, html, env, send) else 1
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):      # the Windows console is not UTF-8
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(run())

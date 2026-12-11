@@ -108,6 +108,9 @@ def _section(title, table=None, lines=(), muted=False, key=None) -> dict:
 def _status(doc) -> dict:
     q = doc["data_quality"]
     lines = []
+    if doc.get("no_new_data"):
+        lines.append(f"Δεν υπάρχει νέα συνεδρίαση μετά τις {_short_date(doc['as_of'])}: "
+                     "οι τιμές είναι οι ίδιες με του προηγούμενου mail.")
     if q["status"] == "ok":
         lines.append("Όλες οι σειρές είναι ενημερωμένες.")
     if q.get("fred") == "no_api_key":
@@ -229,6 +232,8 @@ def _recession(doc) -> dict:
 
 
 def _changed(doc, prev_as_of) -> dict:
+    if doc.get("no_new_data"):
+        return _section("Τι άλλαξε από χθες", lines=["Καμία νέα συνεδρίαση."])
     if prev_as_of is None:
         lines = ["Δεν υπάρχει προηγούμενο snapshot για σύγκριση."]
     else:

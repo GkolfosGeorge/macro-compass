@@ -6,6 +6,10 @@
 data/
 macro_cache/
 
+# Daily history is kept in the private data repository, never here
+/snapshots/
+/logs/
+
 # API Keys
 .env
 

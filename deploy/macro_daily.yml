@@ -1,0 +1,98 @@
+# Daily macro mail.
+#
+# This file does NOT run from the public repository. Copy it to
+# .github/workflows/macro_daily.yml of the PRIVATE data repository (see deploy/README.md).
+# The private repository holds the secrets, the daily history and the run logs; the code
+# is checked out from the public repository on every run.
+
+name: macro-daily
+
+on:
+  schedule:
+    # 07:45 Greek time every day, summer and winter: the run takes a few minutes and
+    # GitHub may start it late.
+    - cron: '45 7 * * *'
+      timezone: 'Europe/Athens'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the mail in the log instead of sending it'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macro-daily
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TZ: Europe/Athens
+      MACRO_SENT_MARKER: /tmp/macro_mail_sent
+    steps:
+      - name: Check out the history (this repository)
+        uses: actions/checkout@v5
+
+      - name: Check out the code
+        uses: actions/checkout@v5
+        with:
+          repository: GkolfosGeorge/macro-compass
+          ref: main
+          path: code
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install Python dependencies
+        run: pip install -r code/requirements.txt
+
+      - name: Install the Claude CLI
+        continue-on-error: true      # without it the mail goes out with no commentary
+        run: npm install -g @anthropic-ai/claude-code@2.1.337
+
+      - name: Build and send the mail
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ALERT_RECIPIENT: ${{ secrets.ALERT_RECIPIENT }}
+          ALERT_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          MACRO_DATA_DIR: ${{ github.workspace }}
+        run: python code/macro_daily.py
+
+      - name: Store the daily history
+        if: always()
+        run: |
+          mkdir -p snapshots logs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add snapshots logs
+          if ! git diff --cached --quiet; then
+            git commit -m "Daily snapshot $(date +%F)"
+            git pull --rebase
+            git push
+          fi
+
+      - name: Report a failure by mail
+        if: failure()
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ALERT_RECIPIENT: ${{ secrets.ALERT_RECIPIENT }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -f "$MACRO_SENT_MARKER" ]; then
+            python3 code/macro_send.py "Το workflow απέτυχε πριν σταλεί το mail: $RUN_URL"
+          else
+            python3 code/macro_send.py "Το mail στάλθηκε, αλλά απέτυχε μεταγενέστερο βήμα (ιστορικό): $RUN_URL"
+          fi
