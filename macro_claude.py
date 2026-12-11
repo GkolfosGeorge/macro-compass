@@ -21,7 +21,8 @@ PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / f"{PROMPT_VERSION}.m
 ALLOWED_TOOLS = "WebSearch"
 TIMEOUT_SECONDS = 600
 
-SECTION_KEYS = ("rates", "commodities", "ratios", "credit", "equities", "summary", "news", "calendar")
+SECTION_KEYS = ("rates", "commodities", "ratios", "credit", "equities", "economy",
+                "summary", "news", "calendar")
 TONES = ("risk_on", "neutral", "risk_off")
 
 # Secrets the CLI has no use for are not passed to it.

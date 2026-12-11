@@ -10,7 +10,8 @@ import macro_daily as md
 import macro_mail as mm
 
 TITLES = ["Κατάσταση δεδομένων", "Επιτόκια & καμπύλη", "Πολύτιμα μέταλλα & εμπορεύματα", "Λόγοι",
-          "Credit, δολάριο, μεταβλητότητα", "Μετοχικοί δείκτες (ETF)", "Πιθανότητα ύφεσης 12 μηνών", "Τι άλλαξε από χθες",
+          "Credit, δολάριο, μεταβλητότητα", "Μετοχικοί δείκτες (ETF)", "Πραγματική οικονομία (ΗΠΑ)",
+          "Πιθανότητα ύφεσης 12 μηνών", "Μεγάλες κινήσεις της ημέρας", "Τι άλλαξε από χθες",
           "Άποψη μοντέλου (ΜΗ ΕΠΙΚΥΡΩΜΕΝΗ)", "Συνολική εικόνα (σχολιασμός Claude)"]
 
 
@@ -103,16 +104,16 @@ def test_commentary_is_optional_and_escaped():
 
 def test_each_table_gets_its_comment_below_it_and_summary_comes_last():
     comments = {k: f"σχόλιο-{k}" for k in mm.TABLE_COMMENT_KEYS}
-    comments.update(summary="η εικόνα", news="νέο", calendar="CPI")
+    comments.update(summary="η εικόνα", news="νέο", calendar="ημερολόγιο-x")
     text = mm.render_text(_doc(), commentary=comments)
     titles = {"rates": "Επιτόκια & καμπύλη", "commodities": "Πολύτιμα μέταλλα & εμπορεύματα",
               "ratios": "Λόγοι", "credit": "Credit, δολάριο, μεταβλητότητα",
-              "equities": "Μετοχικοί δείκτες (ETF)"}
+              "equities": "Μετοχικοί δείκτες (ETF)", "economy": "Πραγματική οικονομία (ΗΠΑ)"}
     for key, title in titles.items():
         block = text[text.index(mm._upper(title)):].split("\n\n")[0]
         assert f"Claude: σχόλιο-{key}" in block
     assert text.index("η εικόνα") > text.index(mm.MODEL_FOOTNOTE)
-    assert text.index("η εικόνα") < text.index("νέο") < text.index("CPI")
+    assert text.index("η εικόνα") < text.index("νέο") < text.index("ημερολόγιο-x")
     assert "Χωρίς σχολιασμό" not in text
     assert "SPY" in text and "QQQ" in text and "IWM" not in text
 

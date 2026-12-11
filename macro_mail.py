@@ -3,8 +3,8 @@ Daily mail: renders a schema v1 snapshot (see macro_daily.py) as subject, plain 
 and simple HTML. Pure formatting: no downloads, no calculations, no sending.
 
 Section order is fixed: data status, rates, metals and commodities, ratios, credit /
-dollar / volatility, equities, recession probability, what changed, model view
-(unvalidated), overall commentary. A missing value is shown as "—", never as zero or
+dollar / volatility, equities, US economy, recession probability, big moves, what
+changed, model view (unvalidated), overall commentary. A missing value is shown as "—", never as zero or
 an older number.
 
 `commentary` is the dict returned by macro_claude: one entry per data table (see
@@ -30,7 +30,23 @@ RATIO_ROWS = (("Cu/Au", "copper_gold", 6), ("Au/Ag", "gold_silver", 1), ("Au/Oil
 
 EQUITIES = (("SPY (S&P 500)", "spy"), ("QQQ (Nasdaq 100)", "qqq"))
 
-TABLE_COMMENT_KEYS = ("rates", "commodities", "ratios", "credit", "equities")
+TABLE_COMMENT_KEYS = ("rates", "commodities", "ratios", "credit", "equities", "economy")
+
+# (label, key, decimals, suffix, period format: "m" month, "d" day)
+ECONOMY = (("CPI (ετήσιος)", "cpi_yoy_pct", 1, "%", "m"),
+           ("Core PCE (ετήσιος)", "core_pce_yoy_pct", 1, "%", "m"),
+           ("Ανεργία", "unemployment_pct", 1, "%", "m"),
+           ("Νέες αιτήσεις ανεργίας", "initial_claims_k", 0, "k", "d"),
+           ("Breakeven πληθωρισμού 10Y", "breakeven_10y_pct", 2, "%", "d"))
+
+MOVE_LABELS = {
+    "gold_usd_oz": "Χρυσός", "silver_usd_oz": "Ασήμι", "platinum_usd_oz": "Πλατίνα",
+    "copper_usd_lb": "Χαλκός", "oil_wti_usd": "WTI", "gold_eur_oz": "Χρυσός σε EUR",
+    "ust_3m_pct": "Απόδοση 3M", "ust_2y_pct": "Απόδοση 2Y", "ust_10y_pct": "Απόδοση 10Y",
+    "ust_30y_pct": "Απόδοση 30Y", "real_10y_pct": "Real 10Y", "curve_10y_3m_pp": "Καμπύλη 10Y−3M",
+    "curve_10y_2y_pp": "Καμπύλη 10Y−2Y", "hy_oas_pct": "HY OAS", "dxy": "DXY", "eurusd": "EUR/USD",
+    "vix": "VIX", "spy": "SPY", "qqq": "QQQ",
+}
 
 PROBIT_LABELS = {"low": "χαμηλή", "elevated": "αυξημένη", "high": "υψηλή", "very_high": "πολύ υψηλή"}
 
@@ -100,6 +116,8 @@ def _status(doc) -> dict:
         lines.append("Λείπουν: " + ", ".join(q["missing"]))
     if q["stale"]:
         lines.append("Παλιές (δεν εμφανίζονται τιμές): " + ", ".join(q["stale"]))
+    if q.get("extra"):
+        lines.append("Πληροφοριακές σειρές με πρόβλημα: " + ", ".join(q["extra"]))
     if q["jumps"]:
         lines.append("Ασυνήθιστα άλματα (>8σ, πιθανό futures roll): "
                      + ", ".join(f"{j['series']} {_short_date(j['date'])}" for j in q["jumps"]))
@@ -121,6 +139,9 @@ def _commodities(doc) -> dict:
              *(_chg(doc, key, f, 1, "%") for f in ("d1", "d5", "m1", "ytd")),
              _short_date(doc["level_dates"].get(key))]
             for label, key, digits in COMMODITIES]
+    rows.insert(1, ["Χρυσός (€/oz)", _fmt(doc["levels"].get("gold_eur_oz"), 1),
+                    *(_chg(doc, "gold_eur_oz", f, 1, "%") for f in ("d1", "d5", "m1", "ytd")),
+                    _short_date(doc["level_dates"].get("gold_eur_oz"))])
     return _section("Πολύτιμα μέταλλα & εμπορεύματα",
                     (["", "Τιμή", "Δ1d", "Δ5d", "Δ1m", "YTD", "Ημ/νία"], rows), key="commodities")
 
@@ -151,6 +172,8 @@ def _credit(doc) -> dict:
          _short_date(dt.get("hy_oas_pct"))],
         ["HYG/LQD", _fmt(hyg["value"], 3), f"z {_sig(hyg['z'], 2)}", DASH if hyg["value"] is None else _short_date(doc["as_of"])],
         ["DXY", _fmt(lv.get("dxy"), 2), _chg(doc, "dxy", "d1", 1, "%"), _short_date(dt.get("dxy"))],
+        ["EUR/USD (6E)", _fmt(lv.get("eurusd"), 4), _chg(doc, "eurusd", "d1", 1, "%"),
+         _short_date(dt.get("eurusd"))],
         ["VIX", _fmt(lv.get("vix"), 1), _chg(doc, "vix", "d1", 1, "%"), _short_date(dt.get("vix"))],
     ]
     lines = []
@@ -163,6 +186,36 @@ def _credit(doc) -> dict:
         lines.append("VIX mean reversion: δεν υπάρχουν δεδομένα.")
     return _section("Credit, δολάριο, μεταβλητότητα",
                     (["", "Επίπεδο", "Μεταβολή 1d / z", "Ημ/νία"], rows), lines, key="credit")
+
+
+def _economy(doc) -> dict:
+    eco = doc.get("economy") or {}
+    hi, lo = eco.get("fed_funds_upper_pct"), eco.get("fed_funds_lower_pct")
+
+    def band(field):
+        if not hi or not lo or hi[field] is None or lo[field] is None:
+            return DASH
+        return f"{lo[field]:.2f}–{hi[field]:.2f}%"
+
+    rows = [["Επιτόκιο Fed", band("value"), band("previous"), DASH if not hi else _short_date(hi["date"])]]
+    for label, key, digits, suffix, period in ECONOMY:
+        e = eco.get(key) or {}
+        date = e.get("date")
+        when = DASH if not date else (f"{date[5:7]}/{date[:4]}" if period == "m" else _short_date(date))
+        rows.append([label, _fmt(e.get("value"), digits, suffix),
+                     _fmt(e.get("previous"), digits, suffix), when])
+    return _section("Πραγματική οικονομία (ΗΠΑ)", (["", "Τελευταία", "Προηγούμενη", "Περίοδος"], rows),
+                    ["Από FRED. Δεν μπαίνουν στο score.",
+                     "Το επιτόκιο Fed ενημερώνεται στο FRED μία-δύο ημέρες μετά την απόφαση."],
+                    key="economy")
+
+
+def _big_moves(doc) -> dict:
+    lines = [f"• {MOVE_LABELS.get(m['key'], m['key'])}: "
+             f"{_sig(m['d1'], 0 if m['unit'] == 'bp' else 1, ' bp' if m['unit'] == 'bp' else '%')} "
+             f"({m['sigmas']:.1f}σ, {_short_date(m['date'])})"
+             for m in doc.get("big_moves", [])] or ["Καμία κίνηση πάνω από 2σ."]
+    return _section("Μεγάλες κινήσεις της ημέρας", lines=lines)
 
 
 def _recession(doc) -> dict:
@@ -216,7 +269,8 @@ def _commentary(commentary, error) -> dict:
 
 def sections(doc, prev_as_of=None, commentary=None, commentary_error=None) -> list:
     out = [_status(doc), _rates(doc), _commodities(doc), _ratios(doc), _credit(doc),
-           _equities(doc), _recession(doc), _changed(doc, prev_as_of), _model(doc),
+           _equities(doc), _economy(doc), _recession(doc), _big_moves(doc),
+           _changed(doc, prev_as_of), _model(doc),
            _commentary(commentary, commentary_error)]
     for s in out:
         if s["key"] in TABLE_COMMENT_KEYS:

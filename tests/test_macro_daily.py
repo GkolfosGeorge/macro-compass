@@ -57,9 +57,9 @@ def test_schema_v1_shape_and_json_safe(loaded):
     assert doc["as_of"] == LAST.strftime("%Y-%m-%d")
     assert set(doc) == {
         "schema_version", "as_of", "generated_at", "data_quality", "levels", "level_dates",
-        "changes", "ratios", "probit_recession_12m_pct", "probit_category",
+        "changes", "economy", "big_moves", "ratios", "probit_recession_12m_pct", "probit_category",
         "vix_mean_reversion", "model_view_unvalidated", "threshold_crossings_vs_prev_day"}
-    assert set(doc["levels"]) == set(md.LEVELS)
+    assert set(doc["levels"]) == set(md.LEVELS) | {"eurusd", "gold_eur_oz"}
     assert set(doc["ratios"]) == {"copper_gold", "gold_silver", "gold_oil", "hyg_lqd"}
     assert doc["data_quality"]["status"] == "ok"
     json.dumps(doc, allow_nan=False)                      # no NaN / numpy types left

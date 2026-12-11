@@ -23,6 +23,10 @@ probit_*         Estrella & Mishkin approximation, percent, and its category
 vix_mean_reversion  long-term mean, z, half-life (days), bands, signal
 model_view_unvalidated  cycle phase, risk mode, inflation env, score, signals.
                  NOT validated; thresholds were not calibrated out of sample
+economy          US figures from FRED (macro_economy.py): value, previous, date of the
+                 period. Informational; not used by the model
+big_moves        levels whose last daily change exceeds BIG_MOVE_SIGMAS standard
+                 deviations of the previous year's daily changes
 threshold_crossings_vs_prev_day  what changed since the previous stored snapshot
 
 Deliberately absent: asset allocation and sector rotation (textbook, unvalidated).
@@ -78,6 +82,11 @@ RATIOS = {
 
 JUMP_RECENT_BDAYS = 5
 
+# "Big move" is a presentation filter for the mail, not a model threshold.
+BIG_MOVE_SIGMAS = 2.0
+BIG_MOVE_WINDOW = 252
+BIG_MOVE_SKIP = ("iwm",)           # logged, not mailed
+
 
 # ── helpers ─────────────────────────────────────────────────
 
@@ -132,6 +141,20 @@ def _changes(s: pd.Series, unit: str) -> dict:
         "ytd": change(float(prior_year.iloc[-1]) if not prior_year.empty else None),
         "unit": unit,
     }
+
+
+def _big_move(key: str, s: pd.Series, unit: str) -> Optional[dict]:
+    """The last daily change against the volatility of the changes before it."""
+    moves = (s.diff() * 100) if unit == "bp" else (s.pct_change(fill_method=None) * 100)
+    moves = moves.dropna()
+    if len(moves) <= BIG_MOVE_WINDOW // 2:
+        return None
+    last, past = float(moves.iloc[-1]), moves.iloc[-1 - BIG_MOVE_WINDOW:-1]
+    sd = float(past.std())
+    if not sd > 0 or abs(last) / sd < BIG_MOVE_SIGMAS:
+        return None
+    return {"key": key, "d1": _num(last, 2), "unit": unit,
+            "sigmas": _num(abs(last) / sd, 1), "date": _day(s.index[-1])}
 
 
 def _data_quality(ma: MacroAnalyzer, report: pd.DataFrame, run_date: pd.Timestamp) -> dict:
@@ -192,23 +215,44 @@ def build_snapshot(
     run_date: Optional[pd.Timestamp] = None,
     prev: Optional[dict] = None,
     generated_at: Optional[datetime] = None,
+    economy: Optional[tuple] = None,
+    eurusd: Optional[tuple] = None,
 ) -> dict:
-    """The schema v1 document for the latest day of a loaded MacroAnalyzer."""
+    """
+    The schema v1 document for the latest day of a loaded MacroAnalyzer.
+    economy / eurusd are the results of macro_economy.fetch_economy / fetch_eurusd;
+    left out, those fields are null.
+    """
     run_date = pd.Timestamp(run_date if run_date is not None else pd.Timestamp.today()).normalize()
     report = ma.data_quality_report(today=run_date)
     usable = set(report.index[report.status == "ok"])
     snap = ma.get_snapshot()
     row = ma.get_indicators().loc[snap.date]
 
-    levels, dates, changes = {}, {}, {}
-    for key, (names, unit) in LEVELS.items():
-        s = _level_series(ma, names, usable)
+    series = {key: (_level_series(ma, names, usable), unit)
+              for key, (names, unit) in LEVELS.items()}
+    eurusd_series, eurusd_problems = eurusd if eurusd is not None else (None, [])
+    series["eurusd"] = (eurusd_series, "pct")
+    gold = series["gold_usd_oz"][0]
+    gold_eur = None
+    if gold is not None and eurusd_series is not None:
+        g, fx = gold.align(eurusd_series, join="inner")       # same-date conversion
+        gold_eur = g / fx if not g.empty else None
+    series["gold_eur_oz"] = (gold_eur, "pct")
+
+    levels, dates, changes, big_moves = {}, {}, {}, []
+    for key, (s, unit) in series.items():
         if s is None:
             levels[key] = dates[key] = changes[key] = None
             continue
         levels[key] = _num(s.iloc[-1])
         dates[key] = _day(s.index[-1])
         changes[key] = _changes(s, unit)
+        move = None if key in BIG_MOVE_SKIP else _big_move(key, s, unit)
+        if move:
+            big_moves.append(move)
+    big_moves.sort(key=lambda m: -m["sigmas"])
+    economy_entries, economy_problems = economy if economy is not None else ({}, [])
 
     ratios = {}
     for key, (value, z, pct, inputs) in RATIOS.items():
@@ -221,14 +265,22 @@ def build_snapshot(
     curve_ok = {"yield_10y", "yield_3m"} <= usable
     vix_ok = "vix" in usable
 
+    quality = _data_quality(ma, report, run_date)
+    extra = list(economy_problems) + list(eurusd_problems)
+    quality["extra"] = extra          # informational series (macro_economy.py)
+    if extra:
+        quality["status"] = "degraded"
+
     doc = {
         "schema_version": SCHEMA_VERSION,
         "as_of": _day(snap.date),
         "generated_at": (generated_at or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
-        "data_quality": _data_quality(ma, report, run_date),
+        "data_quality": quality,
         "levels": levels,
         "level_dates": dates,
         "changes": changes,
+        "economy": economy_entries,
+        "big_moves": big_moves,
         "ratios": ratios,
         "probit_recession_12m_pct": _num(snap.probit_recession_prob, 1) if curve_ok else None,
         "probit_category": _txt(snap.probit_signal) if curve_ok else None,
