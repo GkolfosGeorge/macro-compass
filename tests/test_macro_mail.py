@@ -10,8 +10,8 @@ import macro_daily as md
 import macro_mail as mm
 
 TITLES = ["Κατάσταση δεδομένων", "Επιτόκια & καμπύλη", "Πολύτιμα μέταλλα & εμπορεύματα", "Λόγοι",
-          "Credit, δολάριο, μεταβλητότητα", "Πιθανότητα ύφεσης 12 μηνών", "Τι άλλαξε από χθες",
-          "Άποψη μοντέλου (ΜΗ ΕΠΙΚΥΡΩΜΕΝΗ)", "Σχολιασμός Claude"]
+          "Credit, δολάριο, μεταβλητότητα", "Μετοχικοί δείκτες (ETF)", "Πιθανότητα ύφεσης 12 μηνών", "Τι άλλαξε από χθες",
+          "Άποψη μοντέλου (ΜΗ ΕΠΙΚΥΡΩΜΕΝΗ)", "Συνολική εικόνα (σχολιασμός Claude)"]
 
 
 def _doc():
@@ -95,8 +95,26 @@ def test_changes_section():
 def test_commentary_is_optional_and_escaped():
     doc = _doc()
     assert "Χωρίς σχολιασμό σήμερα: timeout." in mm.render_text(doc, commentary_error="timeout")
-    body = mm.render_html(doc, commentary="<script>alert(1)</script>\n\nδεύτερη γραμμή")
+    body = mm.render_html(doc, commentary={"summary": "<script>alert(1)</script>\n\nδεύτερη γραμμή",
+                                           "rates": "<b>x</b>"})
     assert "<script>" not in body and "&lt;script&gt;" in body and "δεύτερη γραμμή" in body
+    assert "&lt;b&gt;x&lt;/b&gt;" in body
+
+
+def test_each_table_gets_its_comment_below_it_and_summary_comes_last():
+    comments = {k: f"σχόλιο-{k}" for k in mm.TABLE_COMMENT_KEYS}
+    comments.update(summary="η εικόνα", news="νέο", calendar="CPI")
+    text = mm.render_text(_doc(), commentary=comments)
+    titles = {"rates": "Επιτόκια & καμπύλη", "commodities": "Πολύτιμα μέταλλα & εμπορεύματα",
+              "ratios": "Λόγοι", "credit": "Credit, δολάριο, μεταβλητότητα",
+              "equities": "Μετοχικοί δείκτες (ETF)"}
+    for key, title in titles.items():
+        block = text[text.index(mm._upper(title)):].split("\n\n")[0]
+        assert f"Claude: σχόλιο-{key}" in block
+    assert text.index("η εικόνα") > text.index(mm.MODEL_FOOTNOTE)
+    assert text.index("η εικόνα") < text.index("νέο") < text.index("CPI")
+    assert "Χωρίς σχολιασμό" not in text
+    assert "SPY" in text and "QQQ" in text and "IWM" not in text
 
 
 def test_rendering_does_not_modify_the_document():

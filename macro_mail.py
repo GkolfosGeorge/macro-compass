@@ -3,8 +3,13 @@ Daily mail: renders a schema v1 snapshot (see macro_daily.py) as subject, plain 
 and simple HTML. Pure formatting: no downloads, no calculations, no sending.
 
 Section order is fixed: data status, rates, metals and commodities, ratios, credit /
-dollar / volatility, recession probability, what changed, model view (unvalidated),
-commentary. A missing value is shown as "—", never as zero or an older number.
+dollar / volatility, equities, recession probability, what changed, model view
+(unvalidated), overall commentary. A missing value is shown as "—", never as zero or
+an older number.
+
+`commentary` is the dict returned by macro_claude: one entry per data table (see
+TABLE_COMMENT_KEYS) shown under that table, plus "summary", "news" and "calendar"
+for the closing section.
 """
 
 import html
@@ -22,6 +27,10 @@ COMMODITIES = (("Χρυσός ($/oz)", "gold_usd_oz", 1), ("Ασήμι ($/oz)", 
                ("WTI ($/bbl)", "oil_wti_usd", 2))
 
 RATIO_ROWS = (("Cu/Au", "copper_gold", 6), ("Au/Ag", "gold_silver", 1), ("Au/Oil", "gold_oil", 1))
+
+EQUITIES = (("SPY (S&P 500)", "spy"), ("QQQ (Nasdaq 100)", "qqq"))
+
+TABLE_COMMENT_KEYS = ("rates", "commodities", "ratios", "credit", "equities")
 
 PROBIT_LABELS = {"low": "χαμηλή", "elevated": "αυξημένη", "high": "υψηλή", "very_high": "πολύ υψηλή"}
 
@@ -72,10 +81,12 @@ def _upper(x: str) -> str:
 
 
 # ── sections ────────────────────────────────────────────────
-# A section is {"title", "table": (header, rows) | None, "lines": [...], "muted": bool}
+# A section is {"key", "title", "table": (header, rows) | None, "lines": [...],
+#               "muted": bool, "comment": str | None}
 
-def _section(title, table=None, lines=(), muted=False) -> dict:
-    return {"title": title, "table": table, "lines": list(lines), "muted": muted}
+def _section(title, table=None, lines=(), muted=False, key=None) -> dict:
+    return {"key": key, "title": title, "table": table, "lines": list(lines),
+            "muted": muted, "comment": None}
 
 
 def _status(doc) -> dict:
@@ -100,9 +111,9 @@ def _rates(doc) -> dict:
              _chg(doc, key, "d1", 0), _chg(doc, key, "d5", 0), _chg(doc, key, "m1", 0),
              _short_date(doc["level_dates"].get(key))]
             for label, key, unit in RATES]
-    return _section("Επιτόκια & καμπύλη",
+    return _section("Επιτόκια & καμπύλη", key="rates", table=
                     (["", "Επίπεδο", "Δ1d bp", "Δ5d bp", "Δ1m bp", "Ημ/νία"], rows),
-                    ["* από FRED, συνήθως μία ημέρα πίσω."])
+                    lines=["* από FRED, συνήθως μία ημέρα πίσω."])
 
 
 def _commodities(doc) -> dict:
@@ -111,7 +122,16 @@ def _commodities(doc) -> dict:
              _short_date(doc["level_dates"].get(key))]
             for label, key, digits in COMMODITIES]
     return _section("Πολύτιμα μέταλλα & εμπορεύματα",
-                    (["", "Τιμή", "Δ1d", "Δ5d", "Δ1m", "YTD", "Ημ/νία"], rows))
+                    (["", "Τιμή", "Δ1d", "Δ5d", "Δ1m", "YTD", "Ημ/νία"], rows), key="commodities")
+
+
+def _equities(doc) -> dict:
+    rows = [[label, _fmt(doc["levels"].get(key), 2),
+             *(_chg(doc, key, f, 1, "%") for f in ("d1", "d5", "m1", "ytd")),
+             _short_date(doc["level_dates"].get(key))]
+            for label, key in EQUITIES]
+    return _section("Μετοχικοί δείκτες (ETF)",
+                    (["", "Τιμή", "Δ1d", "Δ5d", "Δ1m", "YTD", "Ημ/νία"], rows), key="equities")
 
 
 def _ratios(doc) -> dict:
@@ -119,7 +139,7 @@ def _ratios(doc) -> dict:
     for label, key, digits in RATIO_ROWS:
         r = doc["ratios"][key]
         rows.append([label, _fmt(r["value"], digits), _sig(r["z"], 2), _fmt(r["pct"], 0)])
-    return _section("Λόγοι", (["", "Τιμή", "z-score", "Percentile"], rows))
+    return _section("Λόγοι", (["", "Τιμή", "z-score", "Percentile"], rows), key="ratios")
 
 
 def _credit(doc) -> dict:
@@ -142,7 +162,7 @@ def _credit(doc) -> dict:
     else:
         lines.append("VIX mean reversion: δεν υπάρχουν δεδομένα.")
     return _section("Credit, δολάριο, μεταβλητότητα",
-                    (["", "Επίπεδο", "Μεταβολή 1d / z", "Ημ/νία"], rows), lines)
+                    (["", "Επίπεδο", "Μεταβολή 1d / z", "Ημ/νία"], rows), lines, key="credit")
 
 
 def _recession(doc) -> dict:
@@ -179,18 +199,29 @@ def _model(doc) -> dict:
     return _section("Άποψη μοντέλου (ΜΗ ΕΠΙΚΥΡΩΜΕΝΗ)", ([], rows), [MODEL_FOOTNOTE], muted=True)
 
 
-def _commentary(text, error) -> dict:
-    if text and text.strip():
-        lines = text.strip().split("\n")
-    else:
+def _commentary(commentary, error) -> dict:
+    lines = []
+    for key, heading in (("summary", None), ("news", "Νέα του τελευταίου 24ώρου"),
+                         ("calendar", "Ημερολόγιο επόμενων 5 εργάσιμων")):
+        text = (commentary or {}).get(key, "").strip()
+        if not text:
+            continue
+        if heading:
+            lines += ["", f"{heading}:"]
+        lines += text.split("\n")
+    if not commentary:
         lines = [f"Χωρίς σχολιασμό σήμερα: {error or 'δεν ζητήθηκε'}."]
-    return _section("Σχολιασμός Claude", lines=lines)
+    return _section("Συνολική εικόνα (σχολιασμός Claude)", lines=lines)
 
 
 def sections(doc, prev_as_of=None, commentary=None, commentary_error=None) -> list:
-    return [_status(doc), _rates(doc), _commodities(doc), _ratios(doc), _credit(doc),
-            _recession(doc), _changed(doc, prev_as_of), _model(doc),
-            _commentary(commentary, commentary_error)]
+    out = [_status(doc), _rates(doc), _commodities(doc), _ratios(doc), _credit(doc),
+           _equities(doc), _recession(doc), _changed(doc, prev_as_of), _model(doc),
+           _commentary(commentary, commentary_error)]
+    for s in out:
+        if s["key"] in TABLE_COMMENT_KEYS:
+            s["comment"] = (commentary or {}).get(s["key"], "").strip() or None
+    return out
 
 
 # ── renderers ───────────────────────────────────────────────
@@ -207,6 +238,8 @@ def render_text(doc, prev_as_of=None, commentary=None, commentary_error=None) ->
                 cells = [r[0].ljust(widths[0])] + [c.rjust(w) for c, w in zip(r[1:], widths[1:])]
                 out.append("  ".join(cells).rstrip())
         out.extend(s["lines"])
+        if s["comment"]:
+            out.append(f"Claude: {s['comment']}")
         out.append("")
     return "\n".join(out)
 
@@ -235,6 +268,10 @@ def render_html(doc, prev_as_of=None, commentary=None, commentary_error=None) ->
             out.append("</table>")
         out.extend(f'<div style="margin-top:4px;white-space:pre-wrap">{e(line) or "&nbsp;"}</div>'
                    for line in s["lines"])
+        if s["comment"]:
+            out.append('<div style="margin-top:8px;padding:8px 10px;background:#f3f6fa;'
+                       'border-left:3px solid #5b7db1;white-space:pre-wrap">'
+                       f'<b>Claude:</b> {e(s["comment"])}</div>')
         out.append("</div>")
     out.append("</div>")
     return "\n".join(out)
