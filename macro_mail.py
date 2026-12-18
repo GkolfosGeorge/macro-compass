@@ -48,7 +48,7 @@ MOVE_LABELS = {
     "vix": "VIX", "spy": "SPY", "qqq": "QQQ",
 }
 
-PROBIT_LABELS = {"low": "χαμηλή", "elevated": "αυξημένη", "high": "υψηλή", "very_high": "πολύ υψηλή"}
+PROBIT_LABELS = {"low": "χαμηλή", "elevated": "αυξημένη", "high": "υψηλή", "critical": "κρίσιμη"}
 
 MODEL_FOOTNOTE = (
     "Η φάση, το risk mode, το inflation environment και το score δεν έχουν επικυρωθεί. "

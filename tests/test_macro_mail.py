@@ -43,6 +43,14 @@ def test_sections_come_in_the_agreed_order():
         assert positions == sorted(positions)
 
 
+def test_every_probit_category_of_the_analyzer_has_a_greek_label():
+    # The categories come from the pd.cut labels in MacroAnalyzer ("low" ... "critical").
+    assert set(mm.PROBIT_LABELS) == {"low", "elevated", "high", "critical"}
+    doc = _doc()
+    doc["probit_recession_12m_pct"], doc["probit_category"] = 55.0, "critical"
+    assert "55.0% — κρίσιμη." in mm.render_text(doc)
+
+
 def test_greek_capitals_have_no_tonos():
     assert mm._upper("Κατάσταση δεδομένων") == "ΚΑΤΑΣΤΑΣΗ ΔΕΔΟΜΕΝΩΝ"
 
