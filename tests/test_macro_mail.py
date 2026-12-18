@@ -51,6 +51,19 @@ def test_every_probit_category_of_the_analyzer_has_a_greek_label():
     assert "55.0% — κρίσιμη." in mm.render_text(doc)
 
 
+def test_crash_warning_follows_the_probit_category_and_carries_its_caveat():
+    doc = _doc()
+    assert "Προειδοποίηση μεγάλων πτώσεων: ανενεργή." in mm.render_text(doc)          # "low"
+    for cat, pct in (("high", 40.0), ("critical", 60.0)):
+        doc["probit_recession_12m_pct"], doc["probit_category"] = pct, cat
+        text = mm.render_text(doc)
+        assert "Προειδοποίηση μεγάλων πτώσεων: ΕΝΕΡΓΗ." in text and mm.WARNING_NOTE in text
+    doc["probit_category"] = "elevated"                                                # 15-30%: not active
+    assert "ανενεργή" in mm.render_text(doc)
+    doc["probit_recession_12m_pct"] = doc["probit_category"] = None
+    assert "Προειδοποίηση μεγάλων πτώσεων" not in mm.render_text(doc)
+
+
 def test_greek_capitals_have_no_tonos():
     assert mm._upper("Κατάσταση δεδομένων") == "ΚΑΤΑΣΤΑΣΗ ΔΕΔΟΜΕΝΩΝ"
 

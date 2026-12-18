@@ -50,6 +50,11 @@ MOVE_LABELS = {
 
 PROBIT_LABELS = {"low": "χαμηλή", "elevated": "αυξημένη", "high": "υψηλή", "critical": "κρίσιμη"}
 
+WARNING_CATEGORIES = ("high", "critical")      # probit > 30%: docs/PHASE3_DIRECTION.md
+WARNING_NOTE = ("Κανόνας: πιθανότητα ύφεσης > 30%. Στο 2003–2026 (in-sample) ήταν ενεργός πριν από 3 από "
+                "5 πτώσεις SPY ≥ 15%, για το 12% του χρόνου. Δεν έχει ελεγχθεί προς τα εμπρός: "
+                "δεν είναι σήμα συναλλαγής.")
+
 MODEL_FOOTNOTE = (
     "Η φάση, το risk mode, το inflation environment και το score δεν έχουν επικυρωθεί. "
     "Τα όρια ρυθμίστηκαν πάνω στο ίδιο ιστορικό και δεν έχουν ελεγχθεί out-of-sample. "
@@ -227,7 +232,10 @@ def _recession(doc) -> dict:
     if p is None:
         lines = ["Δεν υπολογίζεται (λείπει η καμπύλη 10Y−3M)."]
     else:
+        active = cat in WARNING_CATEGORIES
         lines = [f"{p:.1f}% — {PROBIT_LABELS.get(cat, _words(cat))}.",
+                 "Προειδοποίηση μεγάλων πτώσεων: " + ("ΕΝΕΡΓΗ" if active else "ανενεργή") + ".",
+                 WARNING_NOTE,
                  "Probit Estrella & Mishkin σε ημερήσια καμπύλη 10Y−3M: προσέγγιση."]
     return _section("Πιθανότητα ύφεσης 12 μηνών", lines=lines)
 
